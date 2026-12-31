@@ -5,18 +5,20 @@
 //! is invoked in `Drop` even on early returns or panics.
 
 use crate::error::{CoreError, CoreResult};
-use crate::monitor::{MonitorBackend, MonitorInfo, VcpCode, VcpValue};
+use crate::monitor::{MonitorInfo, VcpCode, VcpValue};
 
 #[cfg(windows)]
 mod imp {
     use super::*;
+    use crate::monitor::MonitorBackend;
     use std::mem::size_of;
     use std::thread;
     use std::time::Duration;
     use tracing::{debug, warn};
     use windows::core::PCWSTR;
     use windows::Win32::Devices::Display::{
-        DestroyPhysicalMonitors, GetNumberOfPhysicalMonitorsFromHMONITOR,
+        CapabilitiesRequestAndCapabilitiesReply, DestroyPhysicalMonitors,
+        GetCapabilitiesStringLength, GetNumberOfPhysicalMonitorsFromHMONITOR,
         GetPhysicalMonitorsFromHMONITOR, GetVCPFeatureAndVCPFeatureReply, SetVCPFeature,
         MC_VCP_CODE_TYPE, PHYSICAL_MONITOR,
     };
@@ -342,6 +344,60 @@ mod imp {
         }
         Err(CoreError::MonitorNotFound(monitor_id.to_string()))
     }
+
+    fn read_capabilities_with_retry(pm: &PHYSICAL_MONITOR) -> Option<String> {
+        let handle = pm.hPhysicalMonitor;
+        for attempt in 0..DDC_RETRIES {
+            let mut len: u32 = 0;
+            // SAFETY: `handle` is a valid handle owned by `PhysicalMonitorGroup`.
+            let len_ok = unsafe { GetCapabilitiesStringLength(handle, &mut len) };
+            if len_ok != 0 && len > 0 {
+                let mut buf = vec![0u8; len as usize];
+                // SAFETY: `buf` has exact byte capacity reported by `GetCapabilitiesStringLength`.
+                let cap_ok =
+                    unsafe { CapabilitiesRequestAndCapabilitiesReply(handle, &mut buf) };
+                if cap_ok != 0 {
+                    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+                    let s = String::from_utf8_lossy(&buf[..end]).trim().to_string();
+                    if !s.is_empty() {
+                        return Some(s);
+                    }
+                }
+            }
+
+            if attempt + 1 < DDC_RETRIES {
+                thread::sleep(Duration::from_millis(DDC_RETRY_DELAY_MS));
+            }
+        }
+        None
+    }
+
+    /// Reads the raw MCCS capabilities string from a specific DDC/CI monitor.
+    pub fn get_capabilities_string(monitor_id: &str) -> CoreResult<String> {
+        let raw_displays = enumerate_raw_displays()?;
+        for raw in raw_displays {
+            let Ok(group) = PhysicalMonitorGroup::from_hmonitor(raw.hmonitor) else {
+                continue;
+            };
+            for (idx, pm) in group.as_slice().iter().enumerate() {
+                if make_unique_id(&raw.hardware_id, &raw.device_name, idx) == monitor_id {
+                    return read_capabilities_with_retry(pm).ok_or_else(|| {
+                        CoreError::DdcFailed {
+                            op: "CapabilitiesRequestAndCapabilitiesReply",
+                            monitor_id: monitor_id.to_string(),
+                            detail: "capabilities reply unavailable after retries".into(),
+                        }
+                    });
+                }
+            }
+        }
+        Err(CoreError::MonitorNotFound(monitor_id.to_string()))
+    }
+
+    /// Reads a raw VCP feature value by numeric MCCS code.
+    pub fn probe_vcp_raw(monitor_id: &str, code: u8) -> CoreResult<VcpValue> {
+        get_vcp_feature(monitor_id, VcpCode::Custom(code))
+    }
 }
 
 #[cfg(not(windows))]
@@ -359,6 +415,17 @@ mod imp {
     pub fn set_vcp_feature(_monitor_id: &str, _code: VcpCode, _value: u32) -> CoreResult<()> {
         Err(CoreError::UnsupportedPlatform)
     }
+
+    pub fn get_capabilities_string(_monitor_id: &str) -> CoreResult<String> {
+        Err(CoreError::UnsupportedPlatform)
+    }
+
+    pub fn probe_vcp_raw(_monitor_id: &str, _code: u8) -> CoreResult<VcpValue> {
+        Err(CoreError::UnsupportedPlatform)
+    }
 }
 
-pub use imp::{enumerate_ddc_monitors, get_vcp_feature, set_vcp_feature};
+pub use imp::{
+    enumerate_ddc_monitors, get_capabilities_string, get_vcp_feature, probe_vcp_raw,
+    set_vcp_feature,
+};

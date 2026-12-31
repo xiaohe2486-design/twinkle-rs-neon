@@ -110,11 +110,11 @@ pub fn spawn_system_event_listener(
                     (ctx.callback)(SystemEvent::DisplayChanged);
                 }
             }
-            WM_POWERBROADCAST => {
-                if wparam.0 == PBT_APMRESUMESUSPEND || wparam.0 == PBT_APMRESUMEAUTOMATIC {
-                    if let Some(ctx) = HOOK_CTX.get() {
-                        (ctx.callback)(SystemEvent::PowerResume);
-                    }
+            WM_POWERBROADCAST
+                if wparam.0 == PBT_APMRESUMESUSPEND || wparam.0 == PBT_APMRESUMEAUTOMATIC =>
+            {
+                if let Some(ctx) = HOOK_CTX.get() {
+                    (ctx.callback)(SystemEvent::PowerResume);
                 }
             }
             _ => {}

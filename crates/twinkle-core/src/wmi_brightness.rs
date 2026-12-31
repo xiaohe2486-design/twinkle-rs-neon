@@ -4,11 +4,12 @@
 //! `WmiMonitorBrightnessMethods::WmiSetBrightness` for applying changes.
 
 use crate::error::{CoreError, CoreResult};
-use crate::monitor::{MonitorBackend, MonitorInfo};
+use crate::monitor::MonitorInfo;
 
 #[cfg(windows)]
 mod imp {
     use super::*;
+    use crate::monitor::MonitorBackend;
     use serde::{de::IgnoredAny, Deserialize, Serialize};
     use tracing::debug;
     use wmi::{COMLibrary, WMIConnection};

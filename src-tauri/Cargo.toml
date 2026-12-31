@@ -20,10 +20,6 @@ twinkle-core = { path = "../crates/twinkle-core" }
 twinkle-config = { path = "../crates/twinkle-config" }
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
 tracing.workspace = true
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-global-shortcut = "2"
-
-[target.'cfg(windows)'.dependencies]
-window-vibrancy = "0.5"

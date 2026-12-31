@@ -1,3 +1,4 @@
+pub mod capabilities;
 pub mod ddc;
 pub mod error;
 pub mod events;
@@ -8,6 +9,7 @@ pub mod wmi_brightness;
 use std::sync::{Arc, RwLock};
 use tracing::{debug, warn};
 
+pub use capabilities::MonitorCapabilities;
 pub use error::{CoreError, CoreResult};
 pub use events::{get_idle_time_ms, spawn_system_event_listener, SystemEvent};
 pub use monitor::{
@@ -101,7 +103,7 @@ impl MonitorManager {
             let guard = self.monitors.read().unwrap_or_else(|e| e.into_inner());
             guard
                 .iter()
-                .filter(|m| monitor_id.map_or(true, |id| m.id == id))
+                .filter(|m| monitor_id.is_none_or(|id| m.id == id))
                 .map(|m| {
                     let next = (m.brightness as i32 + delta).clamp(0, 100) as u32;
                     (m.id.clone(), next)

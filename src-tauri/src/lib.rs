@@ -3,15 +3,13 @@ pub mod hotkeys;
 pub mod tray;
 
 use std::collections::HashMap;
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, WindowEvent};
-use tracing::warn;
+use tracing::{error, info, warn};
 use twinkle_config::scheduler::TimeScheduler;
-use twinkle_config::{store, AppConfig};
+use twinkle_config::{logging, store, AppConfig};
 use twinkle_core::{get_idle_time_ms, spawn_system_event_listener, MonitorManager, SystemEvent};
 
 pub struct AppState {
@@ -21,22 +19,9 @@ pub struct AppState {
     pub last_shown: Arc<Mutex<Instant>>,
 }
 
-fn append_log(msg: &str) {
-    let mut path = store::config_path();
-    path.set_file_name("twinkle-rs.log");
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = writeln!(file, "{msg}");
-    }
-}
-
 pub fn run() {
-    std::panic::set_hook(Box::new(|info| {
-        append_log(&format!("[PANIC] {info}"));
-    }));
-    append_log("[INFO] Twinkle RS starting...");
+    logging::init_logging();
+    info!("Twinkle RS starting...");
 
     let initial_config = store::load_config();
     let manager = MonitorManager::new(initial_config.debounce_ms);
@@ -78,8 +63,16 @@ pub fn run() {
             // Apply Windows 11 Acrylic/Mica translucency & show flyout on first launch
             if let Some(main_win) = app.get_webview_window("main") {
                 #[cfg(windows)]
-                if window_vibrancy::apply_acrylic(&main_win, Some((24, 24, 24, 190))).is_err() {
-                    let _ = window_vibrancy::apply_mica(&main_win, None);
+                {
+                    use tauri::window::{Color, Effect, EffectsBuilder};
+                    let acrylic = EffectsBuilder::new()
+                        .effect(Effect::Acrylic)
+                        .color(Color(24, 24, 24, 190))
+                        .build();
+                    if main_win.set_effects(acrylic).is_err() {
+                        let mica = EffectsBuilder::new().effect(Effect::Mica).build();
+                        let _ = main_win.set_effects(mica);
+                    }
                 }
                 if let Ok(mut ts) = app.state::<AppState>().last_shown.lock() {
                     *ts = Instant::now();
@@ -87,20 +80,19 @@ pub fn run() {
                 tray::position_flyout_near_taskbar(&main_win);
                 let _ = main_win.show();
                 let _ = main_win.set_focus();
-                append_log("[INFO] Main flyout window positioned and shown.");
+                info!("Main flyout window positioned and shown.");
             }
 
             // Build system tray
             if let Err(e) = tray::setup_tray(&app_handle) {
-                append_log(&format!("[WARN] Tray setup failed: {e}"));
+                warn!("Tray setup failed: {e}");
             } else {
-                append_log("[INFO] System tray icon initialized.");
+                info!("System tray icon initialized.");
             }
 
             // Register initial global hotkeys
             if let Err(e) = hotkeys::reload_hotkeys(&app_handle, &initial_config.hotkeys) {
                 warn!("Initial hotkey registration warning: {e}");
-                append_log(&format!("[WARN] Hotkeys: {e}"));
             }
 
             // Initial non-blocking hardware scan
@@ -108,10 +100,10 @@ pub fn run() {
             let scan_app = app_handle.clone();
             std::thread::spawn(move || {
                 let list = scan_manager.refresh();
-                append_log(&format!(
-                    "[INFO] Initial display scan complete: {} monitor(s) found.",
+                info!(
+                    "Initial display scan complete: {} monitor(s) found.",
                     list.len()
-                ));
+                );
                 let _ = scan_app.emit("monitors-updated", &list);
             });
 
@@ -221,6 +213,6 @@ pub fn run() {
         .run(tauri::generate_context!());
 
     if let Err(e) = res {
-        append_log(&format!("[ERROR] Tauri runtime exited with error: {e}"));
+        error!("Tauri runtime exited with error: {e}");
     }
 }

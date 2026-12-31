@@ -46,7 +46,7 @@ jobs:
       - name: Install and build React UI
         working-directory: ui
         run: |
-          npm install
+          npm ci
           npm run build
 
       - name: Fast check & unit tests (workspace)
@@ -59,9 +59,7 @@ jobs:
         run: cargo build --release -p twinkle-core --example probe
 
       - name: Build Tauri v2 release binary & NSIS installer
-        run: |
-          cargo build --release --features custom-protocol -p twinkle-rs
-          npx --yes @tauri-apps/cli@2 build --bundles nsis
+        run: npx --yes @tauri-apps/cli@2 build --bundles nsis
 
       - name: Stage portable & installer artifacts
         shell: pwsh
