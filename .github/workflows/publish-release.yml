@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: "Workflow run ID containing twinkle-rs-windows-x64 artifact"
+        description: "Workflow run ID containing twinkle-rs-windows-x64 (or -signed) artifact"
         required: true
         type: string
       tag:
-        description: "Existing Git tag to publish Release for (e.g. v0.2.0-m1)"
+        description: "Existing Git tag to publish Release for (e.g. v0.2.0)"
         required: true
         type: string
       title:
@@ -19,7 +19,7 @@ on:
       prerelease:
         description: "Mark release as prerelease"
         required: false
-        default: true
+        default: false
         type: boolean
 
 permissions:
@@ -31,20 +31,35 @@ jobs:
     name: Package and publish GitHub Release
     runs-on: ubuntu-latest
     steps:
-      - name: Download Windows build artifact
+      - name: Download Windows build artifact (prefers signed)
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.run_id }}
           REPO: ${{ github.repository }}
         run: |
           mkdir -p staging
-          gh run download "$RUN_ID" -R "$REPO" -n twinkle-rs-windows-x64 -D staging
+          if gh run download "$RUN_ID" -R "$REPO" -n twinkle-rs-windows-x64-signed -D staging 2>/dev/null; then
+            echo "Downloaded signed artifact: twinkle-rs-windows-x64-signed"
+          else
+            gh run download "$RUN_ID" -R "$REPO" -n twinkle-rs-windows-x64 -D staging
+            echo "Downloaded unsigned/inline artifact: twinkle-rs-windows-x64"
+          fi
           ls -lh staging
 
       - name: Package zip bundle and SHA-256 checksums
         env:
           TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
         run: |
+          SIGN_STATUS="unsigned"
+          if [ -f staging/signing-status.txt ]; then
+            SIGN_STATUS="$(tr -d '[:space:]' < staging/signing-status.txt)"
+            rm -f staging/signing-status.txt
+          fi
+          SETUP_EXE="$(find staging -maxdepth 1 -name '*_x64-setup.exe' -printf '%f\n' | head -n 1)"
+          if [ -z "$SETUP_EXE" ]; then
+            SETUP_EXE="(NSIS installer)"
+          fi
           ZIP_NAME="twinkle-rs-${TAG}-win64.zip"
           (
             cd staging
@@ -53,16 +68,21 @@ jobs:
           )
           mv "${ZIP_NAME}" staging/
           {
-            echo "## Twinkle RS \`${TAG}\` — Windows 11 x64"
+            echo "## Twinkle RS \`${TAG}\` — Windows 10/11 x64"
             echo ""
             echo "Built natively on GitHub Actions (\`windows-2022\`, MSVC \`x86_64-pc-windows-msvc\`)."
             echo ""
             echo "- **Portable single executable (recommended)**: \`twinkle-rs.exe\`"
-            echo "- **Complete test zip bundle**: \`${ZIP_NAME}\`"
-            echo "- **Optional NSIS installer**: \`Twinkle RS_0.1.0_x64-setup.exe\`"
+            echo "- **Complete zip bundle**: \`${ZIP_NAME}\`"
+            echo "- **NSIS installer**: \`${SETUP_EXE}\`"
             echo "- **Hardware probe CLI**: \`probe.exe\` (\`.\\probe.exe --verbose\`)"
             echo ""
-            echo "Unsigned build: if Windows SmartScreen prompts, click **More info → Run anyway**."
+            if [ "$SIGN_STATUS" = "signed" ]; then
+              echo "### Code signing policy"
+              echo "Binaries in this release are **Authenticode-signed**. See [Code signing policy](https://github.com/${REPO}#code-signing-policy) for details."
+            else
+              echo "> **Note (unsigned preview build)**: This build is not yet Authenticode-signed. Windows SmartScreen or Explorer may display an unknown-publisher warning until code signing is enabled in repository secrets (see \`docs/06-CODE-SIGNING.md\`)."
+            fi
             echo ""
             echo "### SHA-256 Checksums"
             echo '```text'

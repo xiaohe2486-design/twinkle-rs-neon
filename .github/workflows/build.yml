@@ -6,6 +6,12 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      sign_with_signpath:
+        description: "Submit build artifacts to SignPath Foundation OSS signing (requires SIGNPATH_* config)"
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -20,6 +26,9 @@ jobs:
     runs-on: windows-2022
     permissions:
       contents: write
+    outputs:
+      artifact_id: ${{ steps.upload_unsigned.outputs.artifact-id }}
+      signed_inline: ${{ steps.signing_mode.outputs.enabled }}
 
     steps:
       - name: Checkout repository
@@ -40,6 +49,58 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
+      - name: Detect inline Authenticode signing configuration
+        id: signing_mode
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+        run: |
+          if ($env:AZURE_SIGNING_ENDPOINT -and $env:AZURE_SIGNING_ACCOUNT -and $env:AZURE_SIGNING_PROFILE) {
+            Write-Output "enabled=true" >> $env:GITHUB_OUTPUT
+            Write-Output "provider=azure" >> $env:GITHUB_OUTPUT
+            Write-Host "Inline code signing enabled: Azure Artifact Signing"
+          } elseif ($env:WINDOWS_CERTIFICATE) {
+            Write-Output "enabled=true" >> $env:GITHUB_OUTPUT
+            Write-Output "provider=pfx" >> $env:GITHUB_OUTPUT
+            Write-Host "Inline code signing enabled: PFX Certificate"
+          } else {
+            Write-Output "enabled=false" >> $env:GITHUB_OUTPUT
+            Write-Output "provider=none" >> $env:GITHUB_OUTPUT
+            Write-Host "No inline signing secrets detected; building unsigned artifacts (SignPath job may sign separately)."
+          }
+
+      - name: Install artifact-signing-cli (Azure)
+        if: steps.signing_mode.outputs.provider == 'azure'
+        shell: pwsh
+        run: cargo install --locked artifact-signing-cli
+
+      - name: Decode PFX certificate to runner temp path
+        if: steps.signing_mode.outputs.provider == 'pfx'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+        run: |
+          $pfxPath = Join-Path $env:RUNNER_TEMP "twinkle-signing.pfx"
+          [System.IO.File]::WriteAllBytes($pfxPath, [System.Convert]::FromBase64String($env:WINDOWS_CERTIFICATE.Trim()))
+          Write-Output "WINDOWS_SIGNING_PFX_PATH=$pfxPath" >> $env:GITHUB_ENV
+
+      - name: Write temporary Tauri signing override config
+        if: steps.signing_mode.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $scriptPath = (Resolve-Path "scripts/sign-windows.ps1").Path
+          $cfg = @{
+            bundle = @{
+              windows = @{
+                signCommand = "pwsh -NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`" -FilePath `"%1`""
+              }
+            }
+          } | ConvertTo-Json -Depth 5
+          Set-Content -Path "src-tauri/tauri.signing.conf.json" -Value $cfg -Encoding UTF8
+
       - name: Generate PNG & ICO app icons
         run: node scripts/generate-icons.mjs
 
@@ -59,10 +120,41 @@ jobs:
         run: cargo build --release -p twinkle-core --example probe
 
       - name: Build Tauri v2 release binary & NSIS installer
-        run: npx --yes @tauri-apps/cli@2 build --bundles nsis
+        shell: pwsh
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
+        run: |
+          if (Test-Path "src-tauri/tauri.signing.conf.json") {
+            npx --yes @tauri-apps/cli@2 build --bundles nsis --config src-tauri/tauri.signing.conf.json
+          } else {
+            npx --yes @tauri-apps/cli@2 build --bundles nsis
+          }
+
+      - name: Sign probe.exe when inline signing is enabled
+        if: steps.signing_mode.outputs.enabled == 'true'
+        shell: pwsh
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/sign-windows.ps1 -FilePath "target/release/examples/probe.exe"
 
       - name: Stage portable & installer artifacts
         shell: pwsh
+        env:
+          INLINE_SIGNED: ${{ steps.signing_mode.outputs.enabled }}
         run: |
           New-Item -ItemType Directory -Force -Path dist-artifacts | Out-Null
           Copy-Item "target/release/twinkle-rs.exe" "dist-artifacts/twinkle-rs.exe"
@@ -70,11 +162,66 @@ jobs:
           Get-ChildItem "target/release/bundle/nsis/*.exe" -ErrorAction SilentlyContinue | ForEach-Object {
             Copy-Item $_.FullName "dist-artifacts/"
           }
+          if ($env:INLINE_SIGNED -eq "true") {
+            Set-Content -Path "dist-artifacts/signing-status.txt" -Value "signed" -NoNewline
+          } else {
+            Set-Content -Path "dist-artifacts/signing-status.txt" -Value "unsigned" -NoNewline
+          }
           Get-ChildItem dist-artifacts | Format-Table Name, @{Label="SizeMB";Expression={[math]::Round($_.Length/1MB, 2)}}
 
+      - name: Cleanup temporary signing materials
+        if: always()
+        shell: pwsh
+        run: |
+          if ($env:WINDOWS_SIGNING_PFX_PATH -and (Test-Path -LiteralPath $env:WINDOWS_SIGNING_PFX_PATH)) {
+            Remove-Item -LiteralPath $env:WINDOWS_SIGNING_PFX_PATH -Force -ErrorAction SilentlyContinue
+          }
+          Remove-Item -Path "src-tauri/tauri.signing.conf.json" -Force -ErrorAction SilentlyContinue
+
       - name: Upload Windows .exe Artifacts
+        id: upload_unsigned
         uses: actions/upload-artifact@v4
         with:
           name: twinkle-rs-windows-x64
           path: dist-artifacts/*
+          if-no-files-found: error
+
+  sign-signpath:
+    name: Sign Windows Artifacts via SignPath Foundation
+    needs: build-windows
+    if: >-
+      needs.build-windows.outputs.signed_inline != 'true' &&
+      (
+        (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ENABLED == 'true') ||
+        (github.event_name == 'workflow_dispatch' && inputs.sign_with_signpath == true)
+      )
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Submit signing request to SignPath.io
+        id: signpath
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'twinkle-rs' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG || 'zip-with-exes' }}
+          github-artifact-id: ${{ needs.build-windows.outputs.artifact_id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-artifacts
+
+      - name: Mark signed artifact metadata
+        run: |
+          test -d signed-artifacts
+          printf "signed" > signed-artifacts/signing-status.txt
+          ls -lh signed-artifacts
+
+      - name: Upload signed Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: twinkle-rs-windows-x64-signed
+          path: signed-artifacts/*
           if-no-files-found: error

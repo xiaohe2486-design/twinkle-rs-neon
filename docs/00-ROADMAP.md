@@ -68,3 +68,10 @@ Target: **Route C · Tier 2** (~98% functional & UX parity with MIT-licensed `xa
 | Per-App Profiles & Tray Presets | Yes | **Done (on-demand Hook + Presets)** | M4 |
 | Single-Instance + CLI Control | Yes | **Done (standalone + forwarded)** | M4 |
 | Portable Mode | Yes | **Done (`portable/` & `.portable`)** | M4 |
+
+### M5 — 1:1 Official Twinkle Tray UI Replica & Code Signing (`v0.2.0`)
+- [x] Config schema: `UiStyle` (`win10` default, `win11`, `system`), `use_acrylic`, `PanelVcpFeatures` (clean default panel)
+- [x] Native theme/palette sync: Windows 11 build detection, Explorer `AccentPalette` slots, `ColorPrevalence`, DWM corner preference (`DWMWCP_DONOTROUND` / `DWMWCP_ROUND`), flush taskbar docking + `taskbar-position` event
+- [x] 1:1 pure-CSS & JSX port of official `xanderfrangos/twinkle-tray` flyout (`BrightnessPanel`/`Slider`/`DDCCISliders`) & frameless Settings (`Titlebar`/`Sidebar`/`SettingsOption`/`SettingsChild`/`OfficialToggle`) supporting both Win10 and Win11 styles
+- [x] Public-release code signing infra: MIT `LICENSE`, `src-tauri/app.manifest` (`asInvoker`), PE VersionInfo & NSIS `currentUser`, `scripts/sign-windows.ps1` (Azure Artifact Signing + PFX + `.tmp` uninstaller workaround), SignPath Foundation OSS job in `build.yml`, `README.md#code-signing-policy`, and `docs/06-CODE-SIGNING.md`
+
