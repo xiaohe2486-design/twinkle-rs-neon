@@ -5,14 +5,14 @@ Target: **Route C · Tier 2** (~98% functional & UX parity with MIT-licensed `xa
 ## Milestones
 
 ### M0 — Engineering Base, Docs Vault, Logging & Capabilities Probe (`v0.2.0-m0`)
-- [ ] Import baseline zip & create Git tag `v0.1.0-baseline`
-- [ ] Add `AGENTS.md` + Obsidian-compatible `docs/` vault
-- [ ] Fix Rust Clippy blockers (`is_none_or`, non-Windows `unused_imports`)
-- [ ] Deduplicate `window-vibrancy` (use Tauri v2 native `set_effects`) and remove unused `tokio` direct dep
-- [ ] Add zero-bloat `tracing` file subscriber with 512 KB truncation in `twinkle-config/src/logging.rs`
-- [ ] Add pure-Rust MCCS capabilities parser (`capabilities.rs`) + Dxva2 capabilities query + `probe.exe --verbose`
-- [ ] Optimize `.github/workflows/build.yml` (`npm ci`, eliminate duplicate release `cargo build`)
-- [ ] Verify UI `tsc`/`build`, Linux tests, Windows MSVC `clippy`, `cargo-xwin` release `.exe` + NSIS bundle
+- [x] Import baseline zip & create Git tag `v0.1.0-baseline`
+- [x] Add `AGENTS.md` + Obsidian-compatible `docs/` vault
+- [x] Fix Rust Clippy blockers (`is_none_or`, `ThemeMode` `#[derive(Default)]`, non-Windows `unused_imports`, `collapsible_match`)
+- [x] Deduplicate `window-vibrancy` (use Tauri v2 native `set_effects`) and remove unused `tokio` direct dep
+- [x] Add zero-bloat `tracing` file subscriber with 512 KB truncation in `twinkle-config/src/logging.rs`
+- [x] Add pure-Rust MCCS capabilities parser (`capabilities.rs`) + Dxva2 capabilities query + `probe.exe --verbose`
+- [x] Optimize `.github/workflows/build.yml` (`npm ci`, eliminate duplicate release `cargo build`)
+- [x] Verify UI `tsc`/`build`, Linux tests (11/11), Windows MSVC `clippy`, `cargo-xwin` release `.exe` + NSIS bundle
 
 ### M1 — Hardware Core Hardening, Hotkeys & Focusless OSD (`v0.2.0-m1`)
 - [ ] `QueryDisplayConfig` EDID real model names + stable `monitorDevicePath` IDs (drop mutable `\\.\DISPLAYx`)

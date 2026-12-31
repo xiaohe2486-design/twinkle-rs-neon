@@ -13,14 +13,16 @@
 ```bash
 # Icons & UI
 node scripts/generate-icons.mjs
-npm --prefix ui ci && npx --prefix ui tsc --noEmit && npm --prefix ui run build
+npm --prefix ui ci && npx --prefix ui tsc -p ui/tsconfig.json --noEmit && npm --prefix ui run build
 
 # Linux host checks & unit tests (twinkle-config, twinkle-core)
 cargo clippy -p twinkle-config -p twinkle-core --all-targets -- -D warnings
 cargo test -p twinkle-config -p twinkle-core
 
-# Cloud Windows MSVC checks & cross-build (set XWIN_CACHE_DIR once)
-export XWIN_CACHE_DIR=/home/antigravity/.cache/xwin
+# Cloud Windows MSVC checks & cross-build
+# One-time host prereqs: lld llvm nsis libayatana-appindicator3-dev; cargo xwin cache windows-msvc-sysroot
+export XWIN_CROSS_COMPILER=clang
+export XWIN_CACHE_DIR=/home/antigravity/.cache/xwin-sysroot
 cargo xwin clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
 cargo xwin build --release --target x86_64-pc-windows-msvc -p twinkle-core --example probe
 npx --yes @tauri-apps/cli@2 build --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis

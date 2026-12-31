@@ -26,4 +26,6 @@ Track hard-won traps and audited edge cases so they are never reintroduced.
 
 ## Linux Cross-Build Notes (Cloud VM)
 - `cargo-xwin` + `lld` + `llvm-rc` + `makensis` allow full `x86_64-pc-windows-msvc` compilation & NSIS bundling in Linux VM when Windows hardware is unavailable.
+- Use `XWIN_CACHE_DIR=/home/antigravity/.cache/xwin-sysroot cargo xwin cache windows-msvc-sysroot` with `XWIN_CROSS_COMPILER=clang`: default `cargo xwin cache xwin` unpacks UWP `store_headers.msi` (thousands of WinRT headers), which exceeds 10 min on overlayfs.
+- Install `libayatana-appindicator3-dev` on the Linux host: `tauri-cli` v2 checks host `pkg-config` for `ayatana-appindicator3-0.1` whenever `tray-icon` is enabled, even when cross-bundling Windows NSIS (`--target x86_64-pc-windows-msvc`).
 - Real runtime validation (DDC/CI I2C, WMI, DWM Acrylic/Mica, tray icon rendering, HDR `-18` packet) still requires a physical Windows 11 PC smoke test.
