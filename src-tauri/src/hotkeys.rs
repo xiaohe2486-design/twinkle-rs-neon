@@ -4,7 +4,7 @@ use tracing::{debug, warn};
 use twinkle_config::{store, HotkeyAction, HotkeyBinding};
 use twinkle_core::VcpCode;
 
-use crate::{build_osd_items, hidden_monitor_ids, osd, AppState};
+use crate::{brightness, build_osd_items, hidden_monitor_ids, i18n, osd, AppState};
 
 /// Unregisters existing shortcuts and registers all active bindings from `AppConfig`.
 pub fn reload_hotkeys(app: &AppHandle, bindings: &[HotkeyBinding]) -> Result<(), String> {
@@ -50,6 +50,7 @@ pub fn handle_shortcut_event(app: &AppHandle, shortcut: &Shortcut, state: Shortc
         .map(|c| c.clone())
         .unwrap_or_default();
     let hidden = hidden_monitor_ids(&cfg_snapshot);
+    let locale = i18n::resolve_locale(cfg_snapshot.language);
 
     let matched_bindings: Vec<HotkeyBinding> = cfg_snapshot
         .hotkeys
@@ -67,13 +68,9 @@ pub fn handle_shortcut_event(app: &AppHandle, shortcut: &Shortcut, state: Shortc
         match binding.action {
             HotkeyAction::IncreaseBrightness => {
                 let delta = binding.value.abs().max(1);
-                let updated = app_state.manager.adjust_brightness_filtered(
-                    binding.monitor_id.as_deref(),
-                    delta,
-                    &hidden,
-                );
-                let snapshot = app_state.manager.list_cached();
-                let _ = app.emit("monitors-updated", &snapshot);
+                let updated =
+                    brightness::adjust_logical(app, binding.monitor_id.as_deref(), delta);
+                let snapshot = brightness::emit_monitors_updated(app);
                 if !updated.is_empty() {
                     let items = build_osd_items(&snapshot, &cfg_snapshot, &updated);
                     osd::show_osd(app, items, None);
@@ -81,13 +78,9 @@ pub fn handle_shortcut_event(app: &AppHandle, shortcut: &Shortcut, state: Shortc
             }
             HotkeyAction::DecreaseBrightness => {
                 let delta = -binding.value.abs().max(1);
-                let updated = app_state.manager.adjust_brightness_filtered(
-                    binding.monitor_id.as_deref(),
-                    delta,
-                    &hidden,
-                );
-                let snapshot = app_state.manager.list_cached();
-                let _ = app.emit("monitors-updated", &snapshot);
+                let updated =
+                    brightness::adjust_logical(app, binding.monitor_id.as_deref(), delta);
+                let snapshot = brightness::emit_monitors_updated(app);
                 if !updated.is_empty() {
                     let items = build_osd_items(&snapshot, &cfg_snapshot, &updated);
                     osd::show_osd(app, items, None);
@@ -96,7 +89,7 @@ pub fn handle_shortcut_event(app: &AppHandle, shortcut: &Shortcut, state: Shortc
             HotkeyAction::SetBrightness => {
                 let target = binding.value.clamp(0, 100) as u32;
                 let updated = if let Some(id) = binding.monitor_id.as_deref() {
-                    match app_state.manager.set_brightness(id, target) {
+                    match brightness::set_single_logical(app, id, target) {
                         Ok(val) => vec![(id.to_string(), val)],
                         Err(e) => {
                             warn!("Hotkey set_brightness failed: {e}");
@@ -104,12 +97,9 @@ pub fn handle_shortcut_event(app: &AppHandle, shortcut: &Shortcut, state: Shortc
                         }
                     }
                 } else {
-                    app_state
-                        .manager
-                        .set_all_brightness_filtered(target, &hidden)
+                    brightness::set_all_logical(app, target)
                 };
-                let snapshot = app_state.manager.list_cached();
-                let _ = app.emit("monitors-updated", &snapshot);
+                let snapshot = brightness::emit_monitors_updated(app);
                 if !updated.is_empty() {
                     let items = build_osd_items(&snapshot, &cfg_snapshot, &updated);
                     osd::show_osd(app, items, None);
@@ -128,11 +118,11 @@ pub fn handle_shortcut_event(app: &AppHandle, shortcut: &Shortcut, state: Shortc
                         }
                     }
                 }
-                let _ = app.emit("monitors-updated", app_state.manager.list_cached());
+                let _ = brightness::emit_monitors_updated(app);
                 osd::show_osd(
                     app,
                     Vec::new(),
-                    Some(format!("Input → 0x{:02X}", code & 0xFF)),
+                    Some(i18n::osd_input_switched(locale, code)),
                 );
             }
             HotkeyAction::ToggleLinkAll => {
@@ -146,9 +136,9 @@ pub fn handle_shortcut_event(app: &AppHandle, shortcut: &Shortcut, state: Shortc
                 }
                 let _ = app.emit("config-updated", &next_cfg);
                 let msg = if next_cfg.link_all_displays {
-                    "Displays Linked"
+                    i18n::osd_displays_linked(locale)
                 } else {
-                    "Displays Unlinked"
+                    i18n::osd_displays_unlinked(locale)
                 };
                 osd::show_osd(app, Vec::new(), Some(msg.to_string()));
             }
@@ -162,7 +152,11 @@ pub fn handle_shortcut_event(app: &AppHandle, shortcut: &Shortcut, state: Shortc
                         }
                     }
                 }
-                osd::show_osd(app, Vec::new(), Some("Display Standby Sent".to_string()));
+                osd::show_osd(
+                    app,
+                    Vec::new(),
+                    Some(i18n::osd_standby_sent(locale).to_string()),
+                );
             }
         }
     }

@@ -1,22 +1,28 @@
+pub mod brightness;
 pub mod commands;
 pub mod hotkeys;
+pub mod i18n;
 pub mod osd;
+pub mod theme;
 pub mod tray;
+pub mod tray_icons;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
-use tauri::{Emitter, Manager, WindowEvent};
+use tauri::{AppHandle, Manager, WindowEvent};
 use tracing::{error, info, warn};
 use twinkle_config::scheduler::TimeScheduler;
-use twinkle_config::{logging, store, AppConfig};
+use twinkle_config::{autostart, logging, store, AppConfig};
 use twinkle_core::{
     get_idle_time_ms, spawn_system_event_listener, MonitorInfo, MonitorManager, SystemEvent,
     SystemEventHandle,
 };
 
+use crate::brightness::LogicalBrightnessCache;
 use crate::osd::{OsdController, OsdItem};
+use crate::tray::TrayClickGate;
 
 pub struct AppState {
     pub manager: MonitorManager,
@@ -24,6 +30,53 @@ pub struct AppState {
     pub event_handle: Mutex<Option<SystemEventHandle>>,
     pub osd: OsdController,
     pub last_shown: Arc<Mutex<Instant>>,
+    pub logical_cache: LogicalBrightnessCache,
+    pub tray_gate: Arc<Mutex<TrayClickGate>>,
+    pub refresh_in_flight: Arc<AtomicBool>,
+}
+
+struct InFlightGuard(Arc<AtomicBool>);
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Spawns a deduplicated background hardware refresh and emits projected updates.
+pub fn spawn_refresh_async(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let flag = Arc::clone(&state.refresh_in_flight);
+    if flag
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+
+    let manager = state.manager.clone();
+    let app_handle = app.clone();
+    let res = std::thread::Builder::new()
+        .name("twinkle-refresh".to_string())
+        .spawn(move || {
+            let _guard = InFlightGuard(flag);
+            let list = manager.refresh();
+            let st = app_handle.state::<AppState>();
+            st.logical_cache.invalidate_all();
+            let projected = brightness::emit_monitors_updated(&app_handle);
+            info!(
+                "Display scan complete: {} monitor(s) found ({} projected).",
+                list.len(),
+                projected.len()
+            );
+        });
+    if let Err(e) = res {
+        state.refresh_in_flight.store(false, Ordering::Release);
+        warn!("Failed to spawn refresh thread: {e}");
+    }
+}
+
+fn is_minimized_arg(args: &[String]) -> bool {
+    args.iter().skip(1).any(|a| a == "--minimized" || a == "-m")
 }
 
 /// Returns the set of monitor IDs currently marked `hidden` in `AppConfig`.
@@ -64,7 +117,9 @@ pub fn build_osd_items(
 
 pub fn run() {
     logging::init_logging();
-    info!("Twinkle RS starting...");
+    let launch_args: Vec<String> = std::env::args().collect();
+    let start_minimized = is_minimized_arg(&launch_args);
+    info!("Twinkle RS starting (minimized={start_minimized})...");
 
     let initial_config = store::load_config();
     let manager = MonitorManager::new(initial_config.debounce_ms);
@@ -80,21 +135,17 @@ pub fn run() {
         event_handle: Mutex::new(None),
         osd: OsdController::default(),
         last_shown: Arc::clone(&last_shown),
+        logical_cache: LogicalBrightnessCache::default(),
+        tray_gate: Arc::new(Mutex::new(TrayClickGate::default())),
+        refresh_in_flight: Arc::new(AtomicBool::new(false)),
     };
 
     let res = tauri::Builder::default()
         // Single-instance MUST be registered first (ADR-004).
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             info!("Secondary instance invoked with args: {:?}", args);
-            if args.len() <= 1 {
-                if let Some(main_win) = app.get_webview_window("main") {
-                    if let Ok(mut ts) = app.state::<AppState>().last_shown.lock() {
-                        *ts = Instant::now();
-                    }
-                    tray::position_flyout_near_taskbar(&main_win);
-                    let _ = main_win.show();
-                    let _ = main_win.set_focus();
-                }
+            if !is_minimized_arg(&args) {
+                tray::show_flyout(app, None);
             }
         }))
         .plugin(
@@ -115,32 +166,31 @@ pub fn run() {
             commands::list_input_sources,
             commands::get_config,
             commands::save_config,
+            commands::get_system_theme,
+            commands::hide_flyout,
             commands::set_flyout_height,
             commands::open_settings_window,
         ])
         .setup(move |app| {
             let app_handle = app.handle().clone();
 
-            // Apply Windows 11 Acrylic/Mica translucency & show flyout on first launch
-            if let Some(main_win) = app.get_webview_window("main") {
-                #[cfg(windows)]
-                {
-                    use tauri::window::{Color, Effect, EffectsBuilder};
-                    let acrylic = EffectsBuilder::new()
-                        .effect(Effect::Acrylic)
-                        .color(Color(24, 24, 24, 190))
-                        .build();
-                    if main_win.set_effects(acrylic).is_err() {
-                        let mica = EffectsBuilder::new().effect(Effect::Mica).build();
-                        let _ = main_win.set_effects(mica);
-                    }
+            // Sync system theme, transparency & Accent color before showing windows.
+            theme::apply_window_theme(&app_handle, initial_config.theme);
+
+            // Idempotently ensure existing HKCU autostart entries include `--minimized`.
+            if initial_config.autostart {
+                if let Err(e) = autostart::set_autostart(true) {
+                    warn!("Failed to sync autostart entry with --minimized: {e}");
                 }
-                if let Ok(mut ts) = app.state::<AppState>().last_shown.lock() {
-                    *ts = Instant::now();
+            }
+
+            if start_minimized {
+                if let Some(main_win) = app.get_webview_window("main") {
+                    tray::position_flyout_for_anchor(&main_win, None, None);
                 }
-                tray::position_flyout_near_taskbar(&main_win);
-                let _ = main_win.show();
-                let _ = main_win.set_focus();
+                info!("Started minimized to system tray (--minimized).");
+            } else {
+                tray::show_flyout(&app_handle, None);
                 info!("Main flyout window positioned and shown.");
             }
 
@@ -157,19 +207,9 @@ pub fn run() {
             }
 
             // Initial non-blocking hardware scan
-            let scan_manager = manager.clone();
-            let scan_app = app_handle.clone();
-            std::thread::spawn(move || {
-                let list = scan_manager.refresh();
-                info!(
-                    "Initial display scan complete: {} monitor(s) found.",
-                    list.len()
-                );
-                let _ = scan_app.emit("monitors-updated", &list);
-            });
+            spawn_refresh_async(&app_handle);
 
-            // System event listener: display hot-plug, Modern Standby wake, on-demand taskbar wheel
-            let evt_manager = manager.clone();
+            // System event listener: display hot-plug, Modern Standby wake, theme changes, taskbar wheel
             let evt_config = Arc::clone(&config);
             let evt_app = app_handle.clone();
             let rescan_seq = Arc::new(AtomicU64::new(0));
@@ -179,19 +219,13 @@ pub fn run() {
                     SystemEvent::DisplayChanged | SystemEvent::PowerResume => {
                         let seq = rescan_seq.fetch_add(1, Ordering::SeqCst) + 1;
                         let seq_ref = Arc::clone(&rescan_seq);
-                        let m = evt_manager.clone();
                         let a = evt_app.clone();
                         std::thread::spawn(move || {
                             std::thread::sleep(Duration::from_millis(1200));
                             if seq_ref.load(Ordering::SeqCst) != seq {
                                 return;
                             }
-                            let list = m.refresh();
-                            info!(
-                                "Display/power event rescan complete: {} monitor(s).",
-                                list.len()
-                            );
-                            let _ = a.emit("monitors-updated", &list);
+                            spawn_refresh_async(&a);
                         });
                     }
                     SystemEvent::TaskbarWheel { delta } => {
@@ -200,15 +234,24 @@ pub fn run() {
                             .map(|c| c.clone())
                             .unwrap_or_default();
                         let step = cfg.scroll_step as i32;
-                        let hidden = hidden_monitor_ids(&cfg);
-                        let updated =
-                            evt_manager.adjust_brightness_filtered(None, delta * step, &hidden);
-                        let snapshot = evt_manager.list_cached();
-                        let _ = evt_app.emit("monitors-updated", &snapshot);
+                        let updated = brightness::adjust_logical(&evt_app, None, delta * step);
+                        let snapshot = brightness::emit_monitors_updated(&evt_app);
                         if !updated.is_empty() {
                             let items = build_osd_items(&snapshot, &cfg, &updated);
                             osd::show_osd(&evt_app, items, None);
                         }
+                    }
+                    SystemEvent::ThemeChanged => {
+                        let cfg = evt_config
+                            .read()
+                            .map(|c| c.clone())
+                            .unwrap_or_default();
+                        let sys_theme = theme::apply_window_theme(&evt_app, cfg.theme);
+                        tray::update_tray_icon(
+                            &evt_app,
+                            cfg.tray_icon,
+                            sys_theme.taskbar_is_light,
+                        );
                     }
                 }),
             );
@@ -216,8 +259,7 @@ pub fn run() {
                 *guard = Some(event_handle);
             }
 
-            // Background automation loop: Time Adjustments + Idle Dimming (fast restore while dimmed)
-            let bg_manager = manager.clone();
+            // Background automation loop: Time Adjustments + Idle Dimming (unified logical brightness)
             let bg_config = Arc::clone(&config);
             let bg_app = app_handle.clone();
             std::thread::Builder::new()
@@ -241,13 +283,16 @@ pub fn run() {
                         if !due.is_empty() {
                             for action in due {
                                 if let Some(id) = action.monitor_id.as_deref() {
-                                    let _ = bg_manager.set_brightness(id, action.brightness);
+                                    let _ = brightness::set_single_logical(
+                                        &bg_app,
+                                        id,
+                                        action.brightness,
+                                    );
                                 } else {
-                                    bg_manager
-                                        .set_all_brightness_filtered(action.brightness, &hidden);
+                                    brightness::set_all_logical(&bg_app, action.brightness);
                                 }
                             }
-                            let _ = bg_app.emit("monitors-updated", bg_manager.list_cached());
+                            brightness::emit_monitors_updated(&bg_app);
                         }
 
                         if cfg.idle_dimming.enabled && cfg.idle_dimming.idle_minutes > 0 {
@@ -255,29 +300,29 @@ pub fn run() {
                             let idle_ms = get_idle_time_ms();
 
                             if !is_idle_dimmed && idle_ms >= threshold_ms {
-                                let visible: Vec<MonitorInfo> = bg_manager
-                                    .list_cached()
+                                let state = bg_app.state::<AppState>();
+                                let projected = state
+                                    .logical_cache
+                                    .project_monitors(state.manager.list_cached(), &cfg);
+                                let visible: Vec<MonitorInfo> = projected
                                     .into_iter()
                                     .filter(|m| !hidden.contains(&m.id))
                                     .collect();
                                 pre_idle_levels = commands::snapshot_brightness(&visible);
-                                bg_manager.set_all_brightness_filtered(
-                                    cfg.idle_dimming.dim_level,
-                                    &hidden,
-                                );
+                                brightness::set_all_logical(&bg_app, cfg.idle_dimming.dim_level);
                                 is_idle_dimmed = true;
                                 info!(
                                     "Idle dimming triggered (idle={}ms >= {}ms)",
                                     idle_ms, threshold_ms
                                 );
-                                let _ = bg_app.emit("monitors-updated", bg_manager.list_cached());
+                                brightness::emit_monitors_updated(&bg_app);
                             } else if is_idle_dimmed && idle_ms < threshold_ms {
                                 for (id, prev) in pre_idle_levels.drain() {
-                                    let _ = bg_manager.set_brightness(&id, prev);
+                                    let _ = brightness::set_single_logical(&bg_app, &id, prev);
                                 }
                                 is_idle_dimmed = false;
                                 info!("Idle dimming restored (idle={}ms)", idle_ms);
-                                let _ = bg_app.emit("monitors-updated", bg_manager.list_cached());
+                                brightness::emit_monitors_updated(&bg_app);
                             }
                         } else if is_idle_dimmed {
                             is_idle_dimmed = false;
@@ -291,19 +336,24 @@ pub fn run() {
         .on_window_event(|window, event| match event {
             // Auto-hide on blur, ignoring transient WebView2 focus events right after showing
             WindowEvent::Focused(false) if window.label() == "main" => {
-                let elapsed = window
-                    .app_handle()
-                    .state::<AppState>()
+                let state = window.app_handle().state::<AppState>();
+                let elapsed = state
                     .last_shown
                     .lock()
                     .map(|t| t.elapsed())
                     .unwrap_or(Duration::from_secs(10));
-                if elapsed > Duration::from_millis(800) {
+                if elapsed > Duration::from_millis(800) && window.is_visible().unwrap_or(false) {
+                    if let Ok(mut gate) = state.tray_gate.lock() {
+                        gate.on_blur_hide(Instant::now());
+                    }
                     let _ = window.hide();
                 }
             }
             WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
                 api.prevent_close();
+                if let Ok(mut gate) = window.app_handle().state::<AppState>().tray_gate.lock() {
+                    gate.on_explicit_hide();
+                }
                 let _ = window.hide();
             }
             _ => {}

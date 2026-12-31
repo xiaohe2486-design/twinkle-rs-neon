@@ -33,6 +33,27 @@ export interface MonitorInfo {
 
 export type ThemeMode = "system" | "dark" | "light";
 
+export type TrayIconStyle =
+  | "default"
+  | "adaptive_sun"
+  | "contrast"
+  | "moon"
+  | "ring";
+
+export type LanguageMode = "system" | "en-US" | "zh-CN";
+
+export interface SystemThemeInfo {
+  effective_theme: "dark" | "light";
+  system_is_light: boolean;
+  taskbar_is_light: boolean;
+  transparency_enabled: boolean;
+  accent: string;
+  accent_hover: string;
+  accent_rgb: string;
+  accent_fg: string;
+  system_locale: string;
+}
+
 export type OsdPosition =
   | "top_left"
   | "top_center"
@@ -88,6 +109,8 @@ export interface HotkeyBinding {
 
 export interface AppConfig {
   theme: ThemeMode;
+  language: LanguageMode;
+  tray_icon: TrayIconStyle;
   link_all_displays: boolean;
   debounce_ms: number;
   scroll_step: number;

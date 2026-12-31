@@ -1,14 +1,17 @@
 import React, { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { OsdPayload } from "../types";
+import { SunIcon } from "./Icons";
 
 export const OsdOverlay: React.FC = () => {
   const [payload, setPayload] = useState<OsdPayload | null>(null);
+  const [seq, setSeq] = useState(0);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     listen<OsdPayload>("osd-update", (e) => {
       setPayload(e.payload);
+      setSeq((s) => s + 1);
     }).then((fn) => {
       unlisten = fn;
     });
@@ -23,10 +26,10 @@ export const OsdOverlay: React.FC = () => {
   }
 
   return (
-    <div className="osd-container">
+    <div className="osd-container osd-enter" key={seq}>
       {payload.items.length === 0 && payload.notice && (
         <div className="osd-notice">
-          <span className="osd-sun" aria-hidden="true">☀</span>
+          <SunIcon size={15} className="osd-sun" />
           <span>{payload.notice}</span>
         </div>
       )}
@@ -34,7 +37,7 @@ export const OsdOverlay: React.FC = () => {
       {payload.items.map((item) => (
         <div className="osd-row" key={item.id}>
           <div className="osd-row-header">
-            <span className="osd-sun" aria-hidden="true">☀</span>
+            <SunIcon size={14} className="osd-sun" />
             <span className="osd-name">{item.name}</span>
             {item.hdr_enabled && <span className="osd-badge">HDR/SDR</span>}
             <span className="osd-pct">{item.brightness}%</span>

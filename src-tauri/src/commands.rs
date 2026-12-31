@@ -1,54 +1,47 @@
 use std::collections::HashMap;
-use tauri::{AppHandle, Emitter, Manager, PhysicalSize, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, PhysicalSize, State, WebviewUrl, WebviewWindowBuilder};
 use twinkle_config::{autostart, store, AppConfig};
 use twinkle_core::{MonitorInfo, VcpCode, COMMON_INPUT_SOURCES};
 
-use crate::hotkeys;
-use crate::AppState;
+use crate::theme::SystemThemeInfo;
+use crate::{brightness, hotkeys, i18n, theme, tray, AppState};
 
-/// Returns all discovered monitors from the non-blocking cache.
+/// Returns all discovered monitors projected into unified logical `0..=100` space.
 #[tauri::command]
 pub fn list_monitors(state: State<'_, AppState>) -> Vec<MonitorInfo> {
-    state.manager.list_cached()
+    let cfg = state.config.read().map(|c| c.clone()).unwrap_or_default();
+    state
+        .logical_cache
+        .project_monitors(state.manager.list_cached(), &cfg)
 }
 
-/// Forces a fresh CCD + WMI + DDC/CI hardware scan and notifies all windows.
+/// Forces a non-blocking CCD + WMI + DDC/CI hardware scan off the UI thread.
 #[tauri::command]
-pub fn refresh_monitors(app: AppHandle, state: State<'_, AppState>) -> Vec<MonitorInfo> {
-    let list = state.manager.refresh();
-    let _ = app.emit("monitors-updated", &list);
-    list
+pub async fn refresh_monitors(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<MonitorInfo>, String> {
+    let manager = state.manager.clone();
+    tauri::async_runtime::spawn_blocking(move || manager.refresh())
+        .await
+        .map_err(|e| e.to_string())?;
+    state.logical_cache.invalidate_all();
+    Ok(brightness::emit_monitors_updated(&app))
 }
 
-/// Sets brightness (0..=100) for a single display (respecting optional min/max remap).
+/// Sets logical brightness (`0..=100`) for a single display via unified remap logic.
 #[tauri::command]
 pub fn set_brightness(
     app: AppHandle,
-    state: State<'_, AppState>,
     monitor_id: String,
     brightness: u32,
 ) -> Result<u32, String> {
-    let clamped = brightness.min(100);
-    let mapped = {
-        let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(pref) = cfg.monitors.get(&monitor_id) {
-            let lo = pref.min_remap.min(100);
-            let hi = pref.max_remap.clamp(lo, 100);
-            lo + ((clamped * (hi - lo)) + 50) / 100
-        } else {
-            clamped
-        }
-    };
-
-    let applied = state
-        .manager
-        .set_brightness(&monitor_id, mapped)
-        .map_err(|e| e.to_string())?;
-    let _ = app.emit("monitors-updated", state.manager.list_cached());
+    let applied = brightness::set_single_logical(&app, &monitor_id, brightness)?;
+    brightness::emit_monitors_updated(&app);
     Ok(applied)
 }
 
-/// Explicitly sets Windows SDR content white level (0..=100%) on an HDR display.
+/// Explicitly sets Windows SDR content white level (`0..=100%`) on an HDR display.
 #[tauri::command]
 pub fn set_sdr_brightness(
     app: AppHandle,
@@ -60,25 +53,16 @@ pub fn set_sdr_brightness(
         .manager
         .set_sdr_brightness(&monitor_id, brightness.min(100))
         .map_err(|e| e.to_string())?;
-    let _ = app.emit("monitors-updated", state.manager.list_cached());
+    state.logical_cache.invalidate_monitor(&monitor_id);
+    brightness::emit_monitors_updated(&app);
     Ok(applied)
 }
 
-/// Sets brightness across all visible monitors (Link all displays).
+/// Sets unified logical brightness across all visible monitors (Link all displays).
 #[tauri::command]
-pub fn set_all_brightness(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    brightness: u32,
-) -> Vec<(String, u32)> {
-    let hidden = {
-        let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
-        crate::hidden_monitor_ids(&cfg)
-    };
-    let updated = state
-        .manager
-        .set_all_brightness_filtered(brightness.min(100), &hidden);
-    let _ = app.emit("monitors-updated", state.manager.list_cached());
+pub fn set_all_brightness(app: AppHandle, brightness: u32) -> Vec<(String, u32)> {
+    let updated = brightness::set_all_logical(&app, brightness);
+    brightness::emit_monitors_updated(&app);
     updated
 }
 
@@ -95,7 +79,7 @@ pub fn set_vcp(
         .manager
         .set_vcp(&monitor_id, feature, value)
         .map_err(|e| e.to_string())?;
-    let _ = app.emit("monitors-updated", state.manager.list_cached());
+    brightness::emit_monitors_updated(&app);
     Ok(())
 }
 
@@ -118,18 +102,51 @@ pub fn get_config(state: State<'_, AppState>) -> AppConfig {
         .unwrap_or_default()
 }
 
-/// Persists updated configuration, rebinds hotkeys, and syncs live backend flags.
+/// Returns the current Windows theme, transparency, Accent palette, and system locale.
+#[tauri::command]
+pub fn get_system_theme(state: State<'_, AppState>) -> SystemThemeInfo {
+    let mode = state.config.read().map(|c| c.theme).unwrap_or_default();
+    theme::resolve_system_theme(mode)
+}
+
+/// Hides the main flyout explicitly (e.g. pressing `Esc`).
+#[tauri::command]
+pub fn hide_flyout(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if let Ok(mut gate) = state.tray_gate.lock() {
+        gate.on_explicit_hide();
+    }
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.hide();
+    }
+    Ok(())
+}
+
+/// Persists updated configuration, rebinds hotkeys, and syncs live theme, tray, and backend flags.
 #[tauri::command]
 pub fn save_config(
     app: AppHandle,
     state: State<'_, AppState>,
     config: AppConfig,
 ) -> Result<AppConfig, String> {
-    let (prev_autostart, prev_gamma) = state
+    let (prev_autostart, prev_gamma, prev_theme, prev_icon, prev_lang, prev_remaps) = state
         .config
         .read()
-        .map(|c| (c.autostart, c.gamma_fallback_enabled))
-        .unwrap_or((false, false));
+        .map(|c| {
+            let remaps: HashMap<String, (u32, u32)> = c
+                .monitors
+                .iter()
+                .map(|(id, p)| (id.clone(), (p.min_remap, p.max_remap)))
+                .collect();
+            (
+                c.autostart,
+                c.gamma_fallback_enabled,
+                c.theme,
+                c.tray_icon,
+                c.language,
+                remaps,
+            )
+        })
+        .unwrap_or_default();
 
     if config.autostart != prev_autostart {
         autostart::set_autostart(config.autostart).map_err(|e| e.to_string())?;
@@ -159,40 +176,78 @@ pub fn save_config(
         tracing::warn!("Some hotkeys failed to register: {e}");
     }
 
-    if config.gamma_fallback_enabled != prev_gamma {
-        let m = state.manager.clone();
-        let a = app.clone();
-        std::thread::spawn(move || {
-            let list = m.refresh();
-            let _ = a.emit("monitors-updated", &list);
-        });
+    let next_remaps: HashMap<String, (u32, u32)> = config
+        .monitors
+        .iter()
+        .map(|(id, p)| (id.clone(), (p.min_remap, p.max_remap)))
+        .collect();
+    if next_remaps != prev_remaps {
+        state.logical_cache.invalidate_all();
+        brightness::emit_monitors_updated(&app);
     }
 
-    let _ = app.emit("config-updated", &config);
+    if config.theme != prev_theme || config.tray_icon != prev_icon {
+        let sys_theme = theme::apply_window_theme(&app, config.theme);
+        tray::update_tray_icon(&app, config.tray_icon, sys_theme.taskbar_is_light);
+    }
+
+    if config.language != prev_lang {
+        let locale = i18n::resolve_locale(config.language);
+        tray::refresh_tray_menu(&app, locale);
+        if let Some(settings_win) = app.get_webview_window("settings") {
+            let _ = settings_win.set_title(i18n::settings_window_title(locale));
+        }
+    }
+
+    if config.gamma_fallback_enabled != prev_gamma {
+        crate::spawn_refresh_async(&app);
+    }
+
+    let _ = tauri::Emitter::emit(&app, "config-updated", &config);
     Ok(config)
 }
 
-/// Resizes the flyout window dynamically to fit the number of visible monitors.
+/// Resizes the flyout window dynamically using the target monitor's DPI scale and work area.
 #[tauri::command]
-pub fn set_flyout_height(app: AppHandle, height: u32) -> Result<(), String> {
+pub fn set_flyout_height(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    height: u32,
+) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("main") {
+        let anchor = state.tray_gate.lock().ok().and_then(|g| g.last_anchor());
+        let scale = tray::find_target_monitor(&win, anchor)
+            .map(|m| m.scale_factor())
+            .or_else(|| win.scale_factor().ok())
+            .unwrap_or(1.0);
         let clamped = height.clamp(140, 680);
-        let scale = win.scale_factor().unwrap_or(1.0);
-        let phys_w = (360.0 * scale) as u32;
-        let phys_h = (clamped as f64 * scale) as u32;
+        let phys_w = (360.0 * scale).round() as u32;
+        let phys_h = (clamped as f64 * scale).round() as u32;
         win.set_size(PhysicalSize::new(phys_w, phys_h))
             .map_err(|e| e.to_string())?;
-        crate::tray::position_flyout_near_taskbar(&win);
+        tray::position_flyout_for_anchor(&win, anchor, Some((phys_w, phys_h)));
     }
     Ok(())
 }
 
-/// Opens or focuses the Settings window.
+/// Opens or focuses the Settings window with localized title and synced Windows theme.
 #[tauri::command]
 pub fn open_settings_window(app: AppHandle) -> Result<(), String> {
+    let (mode, lang) = {
+        let state = app.state::<AppState>();
+        state
+            .config
+            .read()
+            .map(|c| (c.theme, c.language))
+            .unwrap_or_default()
+    };
+    let locale = i18n::resolve_locale(lang);
+
     if let Some(existing) = app.get_webview_window("settings") {
+        let _ = existing.set_title(i18n::settings_window_title(locale));
         let _ = existing.show();
         let _ = existing.set_focus();
+        theme::apply_window_theme(&app, mode);
         return Ok(());
     }
 
@@ -201,14 +256,15 @@ pub fn open_settings_window(app: AppHandle) -> Result<(), String> {
         "settings",
         WebviewUrl::App("index.html#/settings".into()),
     )
-    .title("Twinkle RS — Settings")
-    .inner_size(720.0, 540.0)
-    .min_inner_size(600.0, 440.0)
+    .title(i18n::settings_window_title(locale))
+    .inner_size(760.0, 580.0)
+    .min_inner_size(620.0, 460.0)
     .resizable(true)
     .center()
     .build()
     .map_err(|e| e.to_string())?;
 
+    theme::apply_window_theme(&app, mode);
     let _ = win.show();
     let _ = win.set_focus();
     Ok(())

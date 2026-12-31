@@ -1,12 +1,15 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { api } from "./api";
 import { FlyoutPanel } from "./components/FlyoutPanel";
 import { OsdOverlay } from "./components/OsdOverlay";
 import { SettingsPanel } from "./components/SettingsPanel";
-import type { AppConfig, MonitorInfo } from "./types";
+import { resolveLocale } from "./i18n";
+import type { AppConfig, MonitorInfo, SystemThemeInfo } from "./types";
 
 const DEFAULT_CONFIG: AppConfig = {
   theme: "system",
+  language: "system",
+  tray_icon: "default",
   link_all_displays: false,
   debounce_ms: 60,
   scroll_step: 5,
@@ -26,12 +29,51 @@ const DEFAULT_CONFIG: AppConfig = {
   hotkeys: [],
 };
 
+function applySystemThemeVars(info: SystemThemeInfo) {
+  const root = document.documentElement;
+  root.setAttribute("data-theme", info.effective_theme);
+  root.setAttribute(
+    "data-transparency",
+    info.transparency_enabled ? "on" : "off"
+  );
+  root.style.setProperty("--accent", info.accent);
+  root.style.setProperty("--accent-hover", info.accent_hover);
+  root.style.setProperty("--accent-rgb", info.accent_rgb);
+  root.style.setProperty("--accent-fg", info.accent_fg);
+}
+
 export const App: React.FC = () => {
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
   const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
+  const [systemTheme, setSystemTheme] = useState<SystemThemeInfo | null>(null);
   const hash = window.location.hash;
   const isSettings = hash.startsWith("#/settings");
   const isOsd = hash.startsWith("#/osd");
+
+  // Sync Windows 11 theme, transparency & Accent palette in ALL windows (including OSD).
+  useEffect(() => {
+    api
+      .getSystemTheme()
+      .then((info) => {
+        setSystemTheme(info);
+        applySystemThemeVars(info);
+      })
+      .catch(() => {});
+
+    let unlistenTheme: (() => void) | undefined;
+    api
+      .onSystemThemeUpdated((info) => {
+        setSystemTheme(info);
+        applySystemThemeVars(info);
+      })
+      .then((fn) => {
+        unlistenTheme = fn;
+      });
+
+    return () => {
+      unlistenTheme?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (isOsd) {
@@ -58,12 +100,22 @@ export const App: React.FC = () => {
   }, [isOsd]);
 
   useEffect(() => {
-    if (config.theme === "system") {
-      document.documentElement.removeAttribute("data-theme");
-    } else {
+    if (config.theme !== "system") {
       document.documentElement.setAttribute("data-theme", config.theme);
+    } else if (systemTheme) {
+      document.documentElement.setAttribute(
+        "data-theme",
+        systemTheme.effective_theme
+      );
+    } else {
+      document.documentElement.removeAttribute("data-theme");
     }
-  }, [config.theme]);
+  }, [config.theme, systemTheme]);
+
+  const locale = useMemo(
+    () => resolveLocale(config.language, systemTheme?.system_locale),
+    [config.language, systemTheme?.system_locale]
+  );
 
   if (isOsd) {
     return <OsdOverlay />;
@@ -74,6 +126,7 @@ export const App: React.FC = () => {
       <SettingsPanel
         monitors={monitors}
         config={config}
+        locale={locale}
         onConfigChange={setConfig}
       />
     );
@@ -83,6 +136,7 @@ export const App: React.FC = () => {
     <FlyoutPanel
       monitors={monitors}
       config={config}
+      locale={locale}
       onMonitorsChange={setMonitors}
       onConfigChange={setConfig}
     />
