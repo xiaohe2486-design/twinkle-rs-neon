@@ -33,6 +33,7 @@ pub struct AppState {
     pub logical_cache: LogicalBrightnessCache,
     pub tray_gate: Arc<Mutex<TrayClickGate>>,
     pub refresh_in_flight: Arc<AtomicBool>,
+    pub fade_generation: Arc<AtomicU64>,
 }
 
 struct InFlightGuard(Arc<AtomicBool>);
@@ -40,6 +41,21 @@ impl Drop for InFlightGuard {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
     }
+}
+
+/// Extracts per-monitor SDR-primary and Gamma-fallback override maps from `AppConfig`.
+pub fn collect_monitor_overrides(cfg: &AppConfig) -> (HashMap<String, bool>, HashMap<String, bool>) {
+    let mut sdr = HashMap::new();
+    let mut gamma = HashMap::new();
+    for (id, pref) in &cfg.monitors {
+        if let Some(v) = pref.sdr_replaces_primary {
+            sdr.insert(id.clone(), v);
+        }
+        if let Some(v) = pref.gamma_fallback {
+            gamma.insert(id.clone(), v);
+        }
+    }
+    (sdr, gamma)
 }
 
 /// Spawns a deduplicated background hardware refresh and emits projected updates.
@@ -77,6 +93,12 @@ pub fn spawn_refresh_async(app: &AppHandle) {
 
 fn is_minimized_arg(args: &[String]) -> bool {
     args.iter().skip(1).any(|a| a == "--minimized" || a == "-m")
+}
+
+fn is_safe_mode_arg(args: &[String]) -> bool {
+    args.iter()
+        .skip(1)
+        .any(|a| a.eq_ignore_ascii_case("--safe-mode"))
 }
 
 /// Returns the set of monitor IDs currently marked `hidden` in `AppConfig`.
@@ -119,12 +141,21 @@ pub fn run() {
     logging::init_logging();
     let launch_args: Vec<String> = std::env::args().collect();
     let start_minimized = is_minimized_arg(&launch_args);
-    info!("Twinkle RS starting (minimized={start_minimized})...");
+    let safe_mode_flag = is_safe_mode_arg(&launch_args);
+    info!("Twinkle RS starting (minimized={start_minimized}, safe_mode_flag={safe_mode_flag})...");
 
-    let initial_config = store::load_config();
+    let mut initial_config = store::load_config();
+    if safe_mode_flag {
+        initial_config.safe_mode = true;
+    }
+
     let manager = MonitorManager::new(initial_config.debounce_ms);
+    let (sdr_ov, gamma_ov) = collect_monitor_overrides(&initial_config);
     manager.set_sdr_replaces_primary(initial_config.sdr_replaces_primary);
     manager.set_gamma_fallback_enabled(initial_config.gamma_fallback_enabled);
+    manager.set_safe_mode(initial_config.safe_mode);
+    manager.set_ddc_timing(initial_config.ddc_retries, initial_config.ddc_retry_delay_ms);
+    manager.set_monitor_overrides(sdr_ov, gamma_ov);
 
     let config = Arc::new(RwLock::new(initial_config.clone()));
     let last_shown = Arc::new(Mutex::new(Instant::now()));
@@ -138,6 +169,7 @@ pub fn run() {
         logical_cache: LogicalBrightnessCache::default(),
         tray_gate: Arc::new(Mutex::new(TrayClickGate::default())),
         refresh_in_flight: Arc::new(AtomicBool::new(false)),
+        fade_generation: Arc::new(AtomicU64::new(0)),
     };
 
     let res = tauri::Builder::default()
@@ -163,6 +195,15 @@ pub fn run() {
             commands::set_sdr_brightness,
             commands::set_all_brightness,
             commands::set_vcp,
+            commands::set_vcp_raw,
+            commands::read_vcp_raw,
+            commands::get_monitor_capabilities,
+            commands::get_solar_preview,
+            commands::test_osd,
+            commands::get_diagnostics,
+            commands::read_log_tail,
+            commands::clear_log,
+            commands::open_data_folder,
             commands::list_input_sources,
             commands::get_config,
             commands::save_config,
@@ -201,9 +242,13 @@ pub fn run() {
                 info!("System tray icon initialized.");
             }
 
-            // Register initial global hotkeys
-            if let Err(e) = hotkeys::reload_hotkeys(&app_handle, &initial_config.hotkeys) {
-                warn!("Initial hotkey registration warning: {e}");
+            // Register initial global hotkeys (skipped in Safe Mode)
+            if !initial_config.safe_mode {
+                if let Err(e) = hotkeys::reload_hotkeys(&app_handle, &initial_config.hotkeys) {
+                    warn!("Initial hotkey registration warning: {e}");
+                }
+            } else {
+                info!("Safe Mode enabled: hotkeys, wheel hook, extra VCP, and schedules paused.");
             }
 
             // Initial non-blocking hardware scan
@@ -214,7 +259,7 @@ pub fn run() {
             let evt_app = app_handle.clone();
             let rescan_seq = Arc::new(AtomicU64::new(0));
             let event_handle = spawn_system_event_listener(
-                initial_config.taskbar_wheel_enabled,
+                !initial_config.safe_mode && initial_config.taskbar_wheel_enabled,
                 Arc::new(move |event| match event {
                     SystemEvent::DisplayChanged | SystemEvent::PowerResume => {
                         let seq = rescan_seq.fetch_add(1, Ordering::SeqCst) + 1;
@@ -233,6 +278,9 @@ pub fn run() {
                             .read()
                             .map(|c| c.clone())
                             .unwrap_or_default();
+                        if cfg.safe_mode {
+                            return;
+                        }
                         let step = cfg.scroll_step as i32;
                         let updated = brightness::adjust_logical(&evt_app, None, delta * step);
                         let snapshot = brightness::emit_monitors_updated(&evt_app);
@@ -259,7 +307,7 @@ pub fn run() {
                 *guard = Some(event_handle);
             }
 
-            // Background automation loop: Time Adjustments + Idle Dimming (unified logical brightness)
+            // Background automation loop: Time/Solar Adjustments (smooth fade) + Idle Dimming
             let bg_config = Arc::clone(&config);
             let bg_app = app_handle.clone();
             std::thread::Builder::new()
@@ -277,22 +325,26 @@ pub fn run() {
                             Ok(c) => c.clone(),
                             Err(_) => continue,
                         };
+                        if cfg.safe_mode {
+                            if is_idle_dimmed {
+                                is_idle_dimmed = false;
+                                pre_idle_levels.clear();
+                            }
+                            continue;
+                        }
                         let hidden = hidden_monitor_ids(&cfg);
 
-                        let due = scheduler.poll(&cfg.time_adjustments);
+                        let due = scheduler
+                            .poll_with_location(&cfg.time_adjustments, &cfg.solar_location);
                         if !due.is_empty() {
                             for action in due {
-                                if let Some(id) = action.monitor_id.as_deref() {
-                                    let _ = brightness::set_single_logical(
-                                        &bg_app,
-                                        id,
-                                        action.brightness,
-                                    );
-                                } else {
-                                    brightness::set_all_logical(&bg_app, action.brightness);
-                                }
+                                brightness::transition_logical(
+                                    &bg_app,
+                                    action.monitor_id.as_deref(),
+                                    action.brightness,
+                                    action.transition_secs,
+                                );
                             }
-                            brightness::emit_monitors_updated(&bg_app);
                         }
 
                         if cfg.idle_dimming.enabled && cfg.idle_dimming.idle_minutes > 0 {
@@ -355,6 +407,10 @@ pub fn run() {
                     gate.on_explicit_hide();
                 }
                 let _ = window.hide();
+            }
+            // Allow "settings" window to close and destroy WebView2 completely to minimize idle RAM.
+            WindowEvent::Destroyed if window.label() == "settings" => {
+                info!("Settings window closed; WebView2 released.");
             }
             _ => {}
         })

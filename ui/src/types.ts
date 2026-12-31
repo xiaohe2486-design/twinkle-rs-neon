@@ -75,19 +75,65 @@ export interface IdleDimmingConfig {
   dim_level: number;
 }
 
+export interface CurvePoint {
+  logical: number;
+  hardware: number;
+}
+
+export type ScheduleTrigger = "fixed_time" | "sunrise" | "sunset";
+
+export interface SolarLocationConfig {
+  latitude: number;
+  longitude: number;
+}
+
+export interface CustomVcpCode {
+  id: string;
+  name: string;
+  code: number;
+  min_value: number;
+  max_value: number;
+  monitor_id: string | null;
+}
+
+export interface VcpValue {
+  current: number;
+  max: number;
+}
+
+export interface SolarPreview {
+  sunrise_hhmm: string;
+  sunset_hhmm: string;
+}
+
+export interface DiagnosticsInfo {
+  version: string;
+  portable_mode: boolean;
+  safe_mode: boolean;
+  config_path: string;
+  log_path: string;
+  monitor_count: number;
+}
+
 export interface MonitorPreference {
   custom_name: string | null;
   hidden: boolean;
   order: number;
   min_remap: number;
   max_remap: number;
+  calibration_curve: CurvePoint[];
+  sdr_replaces_primary: boolean | null;
+  gamma_fallback: boolean | null;
 }
 
 export interface TimeAdjustmentRule {
   id: string;
   enabled: boolean;
+  trigger: ScheduleTrigger;
   time_hhmm: string;
+  solar_offset_minutes: number;
   brightness: number;
+  transition_secs: number;
   monitor_id: string | null;
 }
 
@@ -118,6 +164,11 @@ export interface AppConfig {
   autostart: boolean;
   sdr_replaces_primary: boolean;
   gamma_fallback_enabled: boolean;
+  safe_mode: boolean;
+  ddc_retries: number;
+  ddc_retry_delay_ms: number;
+  custom_vcp_codes: CustomVcpCode[];
+  solar_location: SolarLocationConfig;
   osd: OsdConfig;
   idle_dimming: IdleDimmingConfig;
   monitors: Record<string, MonitorPreference>;

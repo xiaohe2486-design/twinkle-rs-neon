@@ -1,31 +1,36 @@
 import React, { useEffect, useRef, useState } from "react";
 import { type Locale, t } from "../i18n";
-import type { MonitorInfo, VcpCode } from "../types";
+import type { CustomVcpCode, MonitorInfo, VcpCode } from "../types";
 import { PowerIcon, SlidersIcon } from "./Icons";
 
 interface Props {
   monitor: MonitorInfo;
   displayName: string;
   inputSources: [number, string][];
+  customVcpCodes: CustomVcpCode[];
   scrollStep: number;
   locale: Locale;
   cancelSignal: number;
   onBrightnessChange: (monitorId: string, value: number) => void;
   onVcpChange: (monitorId: string, feature: VcpCode, value: number) => void;
+  onCustomVcpChange: (monitorId: string, code: number, value: number) => void;
 }
 
 export const MonitorSlider: React.FC<Props> = ({
   monitor,
   displayName,
   inputSources,
+  customVcpCodes,
   scrollStep,
   locale,
   cancelSignal,
   onBrightnessChange,
   onVcpChange,
+  onCustomVcpChange,
 }) => {
   const [expanded, setExpanded] = useState(false);
   const [powerArmed, setPowerArmed] = useState(false);
+  const [customValues, setCustomValues] = useState<Record<number, number>>({});
   const armedTimerRef = useRef<number | null>(null);
 
   const clearArm = () => {
@@ -222,6 +227,37 @@ export const MonitorSlider: React.FC<Props> = ({
               <span className="vcp-value">{monitor.volume}</span>
             </div>
           )}
+
+          {customVcpCodes.map((cv) => {
+            const min = Math.max(0, cv.min_value);
+            const max = Math.max(min + 1, cv.max_value);
+            const val = customValues[cv.code] ?? min;
+            const pct = Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100));
+            return (
+              <div className="vcp-row" key={cv.id}>
+                <label
+                  title={`VCP 0x${cv.code.toString(16).toUpperCase().padStart(2, "0")}`}
+                >
+                  {cv.name || `0x${cv.code.toString(16).toUpperCase().padStart(2, "0")}`}
+                </label>
+                <input
+                  type="range"
+                  min={min}
+                  max={max}
+                  value={val}
+                  aria-label={`${displayName} ${cv.name}`}
+                  className="fluent-slider"
+                  style={{ "--pct": `${pct}%` } as React.CSSProperties}
+                  onChange={(e) => {
+                    const next = Number(e.target.value);
+                    setCustomValues((prev) => ({ ...prev, [cv.code]: next }));
+                    onCustomVcpChange(monitor.id, cv.code, next);
+                  }}
+                />
+                <span className="vcp-value">{val}</span>
+              </div>
+            );
+          })}
 
           <div className="vcp-row">
             <label>{t(locale, "input")}</label>

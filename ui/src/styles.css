@@ -713,3 +713,233 @@ select {
     transition: none;
   }
 }
+
+/* M3 Settings Extensions: Mica backdrop, CurveEditor, HotkeyRecorder, Diagnostics */
+:root[data-transparency="on"] .settings-shell {
+  background: rgba(28, 28, 28, 0.78);
+}
+
+:root[data-theme="light"][data-transparency="on"] .settings-shell {
+  background: rgba(243, 243, 243, 0.8);
+}
+
+.warning-banner {
+  background: rgba(255, 179, 0, 0.14);
+  border: 1px solid rgba(255, 179, 0, 0.45);
+  color: var(--text-primary);
+  border-radius: var(--radius-md);
+  padding: 9px 12px;
+  font-size: 12px;
+  margin-bottom: 12px;
+}
+
+.btn-chip {
+  background: var(--bg-card);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.btn-chip:hover:not(:disabled) {
+  background: var(--bg-card-hover);
+  border-color: var(--border-strong);
+}
+
+.btn-chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.curve-editor {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.curve-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.curve-hint {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.curve-presets {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.curve-layout {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.curve-svg {
+  width: 280px;
+  height: 156px;
+  background: rgba(0, 0, 0, 0.16);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  touch-action: none;
+  cursor: crosshair;
+  flex-shrink: 0;
+}
+
+:root[data-theme="light"] .curve-svg {
+  background: rgba(255, 255, 255, 0.6);
+}
+
+.curve-grid {
+  stroke: var(--border-subtle);
+  stroke-width: 1;
+}
+
+.curve-diagonal {
+  stroke: var(--border-strong);
+  stroke-dasharray: 3 3;
+  stroke-width: 1;
+}
+
+.curve-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.2;
+}
+
+.curve-point {
+  fill: var(--accent);
+  stroke: var(--thumb-ring);
+  stroke-width: 2;
+  cursor: grab;
+}
+
+.curve-point:active {
+  cursor: grabbing;
+}
+
+.curve-axis {
+  fill: var(--text-secondary);
+  font-size: 9px;
+}
+
+.curve-points-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.curve-pt-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+}
+
+.curve-pt-idx {
+  width: 22px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.hotkey-recorder-wrap,
+.hotkey-manual {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hotkey-recorder {
+  min-width: 126px;
+  background: var(--bg-settings);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.hotkey-recorder.recording {
+  border-color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.16);
+  color: var(--accent);
+}
+
+.solar-preview-pill {
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(var(--accent-rgb), 0.14);
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.diag-kv {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.diag-path {
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
+  color: var(--text-secondary);
+  word-break: break-all;
+  user-select: text;
+}
+
+.log-viewer {
+  width: 100%;
+  min-height: 190px;
+  max-height: 290px;
+  overflow: auto;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(0, 0, 0, 0.28);
+  color: var(--text-primary);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+:root[data-theme="light"] .log-viewer {
+  background: rgba(255, 255, 255, 0.78);
+}
+
+.caps-box {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.2);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
+  word-break: break-all;
+  user-select: text;
+}
+
+:root[data-theme="light"] .caps-box {
+  background: rgba(255, 255, 255, 0.75);
+}

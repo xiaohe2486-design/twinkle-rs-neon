@@ -1,6 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { AppConfig, MonitorInfo, SystemThemeInfo, VcpCode } from "./types";
+import type {
+  AppConfig,
+  DiagnosticsInfo,
+  MonitorInfo,
+  SolarPreview,
+  SystemThemeInfo,
+  VcpCode,
+  VcpValue,
+} from "./types";
 
 export const api = {
   listMonitors: () => invoke<MonitorInfo[]>("list_monitors"),
@@ -13,6 +21,20 @@ export const api = {
     invoke<[string, number][]>("set_all_brightness", { brightness }),
   setVcp: (monitorId: string, feature: VcpCode, value: number) =>
     invoke<void>("set_vcp", { monitorId, feature, value }),
+  setVcpRaw: (monitorId: string, code: number, value: number) =>
+    invoke<void>("set_vcp_raw", { monitorId, code, value }),
+  readVcpRaw: (monitorId: string, code: number) =>
+    invoke<VcpValue>("read_vcp_raw", { monitorId, code }),
+  getMonitorCapabilities: (monitorId: string) =>
+    invoke<string>("get_monitor_capabilities", { monitorId }),
+  getSolarPreview: (latitude: number, longitude: number) =>
+    invoke<SolarPreview | null>("get_solar_preview", { latitude, longitude }),
+  testOsd: () => invoke<void>("test_osd"),
+  getDiagnostics: () => invoke<DiagnosticsInfo>("get_diagnostics"),
+  readLogTail: (maxLines?: number) =>
+    invoke<string>("read_log_tail", { maxLines }),
+  clearLog: () => invoke<void>("clear_log"),
+  openDataFolder: () => invoke<void>("open_data_folder"),
   listInputSources: () => invoke<[number, string][]>("list_input_sources"),
   getConfig: () => invoke<AppConfig>("get_config"),
   saveConfig: (config: AppConfig) => invoke<AppConfig>("save_config", { config }),

@@ -115,3 +115,10 @@ pub fn osd_input_switched(locale: Locale, code: u32) -> String {
         Locale::ZhCn => format!("输入源 → 0x{:02X}", code & 0xFF),
     }
 }
+
+pub fn osd_test_preview(locale: Locale) -> &'static str {
+    match locale {
+        Locale::EnUs => "Twinkle RS OSD Preview",
+        Locale::ZhCn => "Twinkle RS OSD 预览",
+    }
+}

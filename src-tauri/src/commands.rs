@@ -1,10 +1,27 @@
+use serde::Serialize;
 use std::collections::HashMap;
 use tauri::{AppHandle, Manager, PhysicalSize, State, WebviewUrl, WebviewWindowBuilder};
-use twinkle_config::{autostart, store, AppConfig};
-use twinkle_core::{MonitorInfo, VcpCode, COMMON_INPUT_SOURCES};
+use twinkle_config::{autostart, logging, solar, store, AppConfig, CurvePoint};
+use twinkle_core::{MonitorInfo, VcpCode, VcpValue, COMMON_INPUT_SOURCES};
 
 use crate::theme::SystemThemeInfo;
-use crate::{brightness, hotkeys, i18n, theme, tray, AppState};
+use crate::{brightness, collect_monitor_overrides, hotkeys, i18n, osd, theme, tray, AppState};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SolarPreview {
+    pub sunrise_hhmm: String,
+    pub sunset_hhmm: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DiagnosticsInfo {
+    pub version: String,
+    pub portable_mode: bool,
+    pub safe_mode: bool,
+    pub config_path: String,
+    pub log_path: String,
+    pub monitor_count: usize,
+}
 
 /// Returns all discovered monitors projected into unified logical `0..=100` space.
 #[tauri::command]
@@ -29,7 +46,7 @@ pub async fn refresh_monitors(
     Ok(brightness::emit_monitors_updated(&app))
 }
 
-/// Sets logical brightness (`0..=100`) for a single display via unified remap logic.
+/// Sets logical brightness (`0..=100`) for a single display via unified curve/remap logic.
 #[tauri::command]
 pub fn set_brightness(
     app: AppHandle,
@@ -49,6 +66,7 @@ pub fn set_sdr_brightness(
     monitor_id: String,
     brightness: u32,
 ) -> Result<u32, String> {
+    brightness::cancel_active_fade(&app);
     let applied = state
         .manager
         .set_sdr_brightness(&monitor_id, brightness.min(100))
@@ -81,6 +99,144 @@ pub fn set_vcp(
         .map_err(|e| e.to_string())?;
     brightness::emit_monitors_updated(&app);
     Ok(())
+}
+
+/// Writes an arbitrary numeric DDC/CI VCP feature code.
+#[tauri::command]
+pub fn set_vcp_raw(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    monitor_id: String,
+    code: u8,
+    value: u32,
+) -> Result<(), String> {
+    state
+        .manager
+        .set_vcp(&monitor_id, VcpCode::Custom(code), value)
+        .map_err(|e| e.to_string())?;
+    brightness::emit_monitors_updated(&app);
+    Ok(())
+}
+
+/// Reads an arbitrary numeric DDC/CI VCP feature code off the UI thread.
+#[tauri::command]
+pub async fn read_vcp_raw(
+    state: State<'_, AppState>,
+    monitor_id: String,
+    code: u8,
+) -> Result<VcpValue, String> {
+    let manager = state.manager.clone();
+    tauri::async_runtime::spawn_blocking(move || manager.get_vcp_raw(&monitor_id, code))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+/// Reads raw MCCS capabilities string for diagnostics off the UI thread.
+#[tauri::command]
+pub async fn get_monitor_capabilities(
+    state: State<'_, AppState>,
+    monitor_id: String,
+) -> Result<String, String> {
+    let manager = state.manager.clone();
+    tauri::async_runtime::spawn_blocking(move || manager.get_capabilities(&monitor_id))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+/// Returns today's NOAA sunrise/sunset preview for the given coordinates.
+#[tauri::command]
+pub fn get_solar_preview(latitude: f64, longitude: f64) -> Option<SolarPreview> {
+    let loc = twinkle_config::SolarLocationConfig {
+        latitude,
+        longitude,
+    };
+    solar::today_solar_times(&loc).map(|t| SolarPreview {
+        sunrise_hhmm: solar::format_minutes_hhmm(t.sunrise_minutes),
+        sunset_hhmm: solar::format_minutes_hhmm(t.sunset_minutes),
+    })
+}
+
+/// Displays a focusless OSD preview popup using current settings.
+#[tauri::command]
+pub fn test_osd(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let cfg = state.config.read().map(|c| c.clone()).unwrap_or_default();
+    let hidden = crate::hidden_monitor_ids(&cfg);
+    let projected = state
+        .logical_cache
+        .project_monitors(state.manager.list_cached(), &cfg);
+    let visible: Vec<(String, u32)> = projected
+        .iter()
+        .filter(|m| !hidden.contains(&m.id))
+        .take(2)
+        .map(|m| (m.id.clone(), m.brightness))
+        .collect();
+    if visible.is_empty() {
+        let locale = i18n::resolve_locale(cfg.language);
+        osd::show_osd(
+            &app,
+            Vec::new(),
+            Some(i18n::osd_test_preview(locale).to_string()),
+        );
+    } else {
+        let items = crate::build_osd_items(&projected, &cfg, &visible);
+        osd::show_osd(&app, items, None);
+    }
+    Ok(())
+}
+
+/// Returns runtime diagnostic metadata (paths, mode, version, monitor count).
+#[tauri::command]
+pub fn get_diagnostics(state: State<'_, AppState>) -> DiagnosticsInfo {
+    let safe_mode = state
+        .config
+        .read()
+        .map(|c| c.safe_mode)
+        .unwrap_or(false);
+    DiagnosticsInfo {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        portable_mode: false,
+        safe_mode,
+        config_path: store::config_path().display().to_string(),
+        log_path: logging::log_path().display().to_string(),
+        monitor_count: state.manager.list_cached().len(),
+    }
+}
+
+/// Reads the trailing lines of `twinkle-rs.log`.
+#[tauri::command]
+pub fn read_log_tail(max_lines: Option<usize>) -> Result<String, String> {
+    logging::read_log_tail(max_lines.unwrap_or(200).clamp(10, 1000)).map_err(|e| e.to_string())
+}
+
+/// Truncates `twinkle-rs.log` safely in place.
+#[tauri::command]
+pub fn clear_log() -> Result<(), String> {
+    logging::clear_log().map_err(|e| e.to_string())
+}
+
+/// Opens the directory holding `config.json` and `twinkle-rs.log`.
+#[tauri::command]
+pub fn open_data_folder() -> Result<(), String> {
+    let dir = store::config_path()
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let _ = std::fs::create_dir_all(&dir);
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Ok(())
+    }
 }
 
 /// Returns common MCCS input source codes & labels for the UI dropdown.
@@ -121,6 +277,8 @@ pub fn hide_flyout(app: AppHandle, state: State<'_, AppState>) -> Result<(), Str
     Ok(())
 }
 
+type CurveMap = HashMap<String, (u32, u32, Vec<CurvePoint>)>;
+
 /// Persists updated configuration, rebinds hotkeys, and syncs live theme, tray, and backend flags.
 #[tauri::command]
 pub fn save_config(
@@ -128,22 +286,34 @@ pub fn save_config(
     state: State<'_, AppState>,
     config: AppConfig,
 ) -> Result<AppConfig, String> {
-    let (prev_autostart, prev_gamma, prev_theme, prev_icon, prev_lang, prev_remaps) = state
+    let (
+        prev_autostart,
+        prev_gamma,
+        prev_gamma_ov,
+        prev_safe_mode,
+        prev_theme,
+        prev_icon,
+        prev_lang,
+        prev_curves,
+    ) = state
         .config
         .read()
         .map(|c| {
-            let remaps: HashMap<String, (u32, u32)> = c
+            let curves: CurveMap = c
                 .monitors
                 .iter()
-                .map(|(id, p)| (id.clone(), (p.min_remap, p.max_remap)))
+                .map(|(id, p)| (id.clone(), (p.min_remap, p.max_remap, p.calibration_curve.clone())))
                 .collect();
+            let (_, gamma_ov) = collect_monitor_overrides(&c);
             (
                 c.autostart,
                 c.gamma_fallback_enabled,
+                gamma_ov,
+                c.safe_mode,
                 c.theme,
                 c.tray_icon,
                 c.language,
-                remaps,
+                curves,
             )
         })
         .unwrap_or_default();
@@ -152,6 +322,7 @@ pub fn save_config(
         autostart::set_autostart(config.autostart).map_err(|e| e.to_string())?;
     }
 
+    let (next_sdr_ov, next_gamma_ov) = collect_monitor_overrides(&config);
     state.manager.set_debounce_ms(config.debounce_ms);
     state
         .manager
@@ -159,10 +330,17 @@ pub fn save_config(
     state
         .manager
         .set_gamma_fallback_enabled(config.gamma_fallback_enabled);
+    state.manager.set_safe_mode(config.safe_mode);
+    state
+        .manager
+        .set_ddc_timing(config.ddc_retries, config.ddc_retry_delay_ms);
+    state
+        .manager
+        .set_monitor_overrides(next_sdr_ov, next_gamma_ov.clone());
 
     if let Ok(guard) = state.event_handle.lock() {
         if let Some(handle) = guard.as_ref() {
-            handle.set_taskbar_wheel_enabled(config.taskbar_wheel_enabled);
+            handle.set_taskbar_wheel_enabled(!config.safe_mode && config.taskbar_wheel_enabled);
         }
     }
 
@@ -172,16 +350,18 @@ pub fn save_config(
         *guard = config.clone();
     }
 
-    if let Err(e) = hotkeys::reload_hotkeys(&app, &config.hotkeys) {
+    if config.safe_mode {
+        let _ = hotkeys::reload_hotkeys(&app, &[]);
+    } else if let Err(e) = hotkeys::reload_hotkeys(&app, &config.hotkeys) {
         tracing::warn!("Some hotkeys failed to register: {e}");
     }
 
-    let next_remaps: HashMap<String, (u32, u32)> = config
+    let next_curves: CurveMap = config
         .monitors
         .iter()
-        .map(|(id, p)| (id.clone(), (p.min_remap, p.max_remap)))
+        .map(|(id, p)| (id.clone(), (p.min_remap, p.max_remap, p.calibration_curve.clone())))
         .collect();
-    if next_remaps != prev_remaps {
+    if next_curves != prev_curves {
         state.logical_cache.invalidate_all();
         brightness::emit_monitors_updated(&app);
     }
@@ -199,7 +379,10 @@ pub fn save_config(
         }
     }
 
-    if config.gamma_fallback_enabled != prev_gamma {
+    if config.gamma_fallback_enabled != prev_gamma
+        || next_gamma_ov != prev_gamma_ov
+        || config.safe_mode != prev_safe_mode
+    {
         crate::spawn_refresh_async(&app);
     }
 
@@ -230,9 +413,10 @@ pub fn set_flyout_height(
     Ok(())
 }
 
-/// Opens or focuses the Settings window with localized title and synced Windows theme.
+/// Opens or focuses the Settings window asynchronously with Win11 Mica backdrop.
+/// Closing the Settings window destroys its WebView2 completely to minimize idle RAM.
 #[tauri::command]
-pub fn open_settings_window(app: AppHandle) -> Result<(), String> {
+pub async fn open_settings_window(app: AppHandle) -> Result<(), String> {
     let (mode, lang) = {
         let state = app.state::<AppState>();
         state
@@ -244,10 +428,11 @@ pub fn open_settings_window(app: AppHandle) -> Result<(), String> {
     let locale = i18n::resolve_locale(lang);
 
     if let Some(existing) = app.get_webview_window("settings") {
+        let _ = existing.unminimize();
         let _ = existing.set_title(i18n::settings_window_title(locale));
+        theme::apply_window_theme(&app, mode);
         let _ = existing.show();
         let _ = existing.set_focus();
-        theme::apply_window_theme(&app, mode);
         return Ok(());
     }
 
@@ -257,9 +442,10 @@ pub fn open_settings_window(app: AppHandle) -> Result<(), String> {
         WebviewUrl::App("index.html#/settings".into()),
     )
     .title(i18n::settings_window_title(locale))
-    .inner_size(760.0, 580.0)
-    .min_inner_size(620.0, 460.0)
+    .inner_size(860.0, 620.0)
+    .min_inner_size(680.0, 480.0)
     .resizable(true)
+    .visible(false)
     .center()
     .build()
     .map_err(|e| e.to_string())?;

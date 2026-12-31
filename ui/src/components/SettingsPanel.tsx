@@ -1,21 +1,28 @@
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { type I18nKey, type Locale, t } from "../i18n";
 import type {
   AppConfig,
+  CurvePoint,
+  CustomVcpCode,
+  DiagnosticsInfo,
   HotkeyAction,
   HotkeyBinding,
   LanguageMode,
   MonitorInfo,
   MonitorPreference,
   OsdPosition,
+  ScheduleTrigger,
+  SolarPreview,
   ThemeMode,
   TimeAdjustmentRule,
   TrayIconStyle,
 } from "../types";
+import { CurveEditor } from "./CurveEditor";
+import { HotkeyRecorder } from "./HotkeyRecorder";
 import { TrayIconPreview } from "./Icons";
 
-type Tab = "general" | "monitors" | "schedule" | "hotkeys";
+type Tab = "general" | "monitors" | "ddc" | "schedule" | "hotkeys" | "diagnostics";
 
 interface Props {
   monitors: MonitorInfo[];
@@ -41,8 +48,46 @@ const OSD_POSITIONS: { value: OsdPosition; labelKey: I18nKey }[] = [
   { value: "bottom_right", labelKey: "osdPosBottomRight" },
 ];
 
+const CITY_PRESETS: { label: string; lat: number; lon: number }[] = [
+  { label: "Tokyo", lat: 35.6762, lon: 139.6503 },
+  { label: "Beijing", lat: 39.9042, lon: 116.4074 },
+  { label: "Shanghai", lat: 31.2304, lon: 121.4737 },
+  { label: "London", lat: 51.5074, lon: -0.1278 },
+  { label: "New York", lat: 40.7128, lon: -74.006 },
+];
+
 const clamp = (n: number, min: number, max: number) =>
   Math.max(min, Math.min(max, Math.round(n)));
+
+const defaultPref = (order = 0): MonitorPreference => ({
+  custom_name: null,
+  hidden: false,
+  order,
+  min_remap: 0,
+  max_remap: 100,
+  calibration_curve: [],
+  sdr_replaces_primary: null,
+  gamma_fallback: null,
+});
+
+const parseByte = (raw: string): number => {
+  const s = raw.trim().toLowerCase();
+  if (s.startsWith("0x")) {
+    const n = parseInt(s.slice(2), 16);
+    return Number.isFinite(n) ? clamp(n, 0, 255) : 0x10;
+  }
+  const n = parseInt(s, 16);
+  return Number.isFinite(n) ? clamp(n, 0, 255) : 0x10;
+};
+
+const formatHex = (code: number) =>
+  `0x${clamp(code, 0, 255).toString(16).toUpperCase().padStart(2, "0")}`;
+
+const triStateValue = (v: boolean | null): string =>
+  v === null ? "inherit" : v ? "on" : "off";
+
+const parseTriState = (s: string): boolean | null =>
+  s === "on" ? true : s === "off" ? false : null;
 
 export const SettingsPanel: React.FC<Props> = ({
   monitors,
@@ -52,6 +97,25 @@ export const SettingsPanel: React.FC<Props> = ({
 }) => {
   const [tab, setTab] = useState<Tab>("general");
   const [status, setStatus] = useState<string>("");
+
+  // Local draft state for monitor custom names so spaces are never stripped while typing.
+  const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({});
+  const [openCurves, setOpenCurves] = useState<Record<string, boolean>>({});
+
+  // DDC live tester state
+  const [testMonitorId, setTestMonitorId] = useState<string>("");
+  const [testVcpHex, setTestVcpHex] = useState<string>("0x10");
+  const [testVcpVal, setTestVcpVal] = useState<string>("50");
+  const [testResult, setTestResult] = useState<string>("");
+
+  // Solar preview state
+  const [solarPreview, setSolarPreview] = useState<SolarPreview | null>(null);
+
+  // Diagnostics & logs state
+  const [diag, setDiag] = useState<DiagnosticsInfo | null>(null);
+  const [logText, setLogText] = useState<string>("");
+  const [copiedLog, setCopiedLog] = useState(false);
+  const [capsMap, setCapsMap] = useState<Record<string, string>>({});
 
   const persist = async (next: AppConfig) => {
     onConfigChange(next);
@@ -64,14 +128,45 @@ export const SettingsPanel: React.FC<Props> = ({
     }
   };
 
+  const sortedMonitors = useMemo(() => {
+    return [...monitors].sort((a, b) => {
+      const oa = config.monitors[a.id]?.order ?? 0;
+      const ob = config.monitors[b.id]?.order ?? 0;
+      return oa - ob;
+    });
+  }, [monitors, config.monitors]);
+
+  useEffect(() => {
+    if (!testMonitorId && sortedMonitors.length > 0) {
+      const ddc = sortedMonitors.find((m) => m.backend === "ddc_ci");
+      setTestMonitorId((ddc ?? sortedMonitors[0]).id);
+    }
+  }, [sortedMonitors, testMonitorId]);
+
+  useEffect(() => {
+    if (tab !== "schedule") return;
+    api
+      .getSolarPreview(
+        config.solar_location.latitude,
+        config.solar_location.longitude
+      )
+      .then(setSolarPreview)
+      .catch(() => setSolarPreview(null));
+  }, [tab, config.solar_location.latitude, config.solar_location.longitude]);
+
+  const refreshDiagnostics = () => {
+    api.getDiagnostics().then(setDiag).catch(() => {});
+    api.readLogTail(200).then(setLogText).catch(() => {});
+  };
+
+  useEffect(() => {
+    if (tab === "diagnostics") {
+      refreshDiagnostics();
+    }
+  }, [tab]);
+
   const updateMonitorPref = (id: string, patch: Partial<MonitorPreference>) => {
-    const existing: MonitorPreference = config.monitors[id] ?? {
-      custom_name: null,
-      hidden: false,
-      order: 0,
-      min_remap: 0,
-      max_remap: 100,
-    };
+    const existing = config.monitors[id] ?? defaultPref(0);
     const merged: MonitorPreference = { ...existing, ...patch };
     const lo = clamp(merged.min_remap, 0, 100);
     const hi = clamp(Math.max(lo, merged.max_remap), 0, 100);
@@ -84,12 +179,59 @@ export const SettingsPanel: React.FC<Props> = ({
     });
   };
 
+  const commitMonitorName = (id: string) => {
+    if (!(id in nameDrafts)) return;
+    const raw = nameDrafts[id];
+    const trimmed = raw.trim() || null;
+    const current = config.monitors[id]?.custom_name ?? null;
+    setNameDrafts((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    if (trimmed !== current) {
+      updateMonitorPref(id, { custom_name: trimmed });
+    }
+  };
+
+  const moveMonitor = (index: number, dir: -1 | 1) => {
+    const target = index + dir;
+    if (target < 0 || target >= sortedMonitors.length) return;
+    const reordered = [...sortedMonitors];
+    const [item] = reordered.splice(index, 1);
+    reordered.splice(target, 0, item);
+    const nextMonitors = { ...config.monitors };
+    reordered.forEach((m, i) => {
+      const existing = nextMonitors[m.id] ?? defaultPref(i);
+      nextMonitors[m.id] = { ...existing, order: i };
+    });
+    persist({ ...config, monitors: nextMonitors });
+  };
+
+  const addCustomVcp = () => {
+    const next: CustomVcpCode = {
+      id: `vcp-${Date.now()}`,
+      name: "Sharpness",
+      code: 0x87,
+      min_value: 0,
+      max_value: 100,
+      monitor_id: null,
+    };
+    persist({
+      ...config,
+      custom_vcp_codes: [...config.custom_vcp_codes, next],
+    });
+  };
+
   const addTimeRule = () => {
     const nextRule: TimeAdjustmentRule = {
       id: `rule-${Date.now()}`,
       enabled: true,
+      trigger: "fixed_time",
       time_hhmm: "22:00",
+      solar_offset_minutes: 0,
       brightness: 25,
+      transition_secs: 60,
       monitor_id: null,
     };
     persist({
@@ -112,6 +254,25 @@ export const SettingsPanel: React.FC<Props> = ({
     });
   };
 
+  const handleCopyLog = async () => {
+    try {
+      await navigator.clipboard.writeText(logText);
+      setCopiedLog(true);
+      window.setTimeout(() => setCopiedLog(false), 1400);
+    } catch {
+      // Clipboard may be restricted in headless contexts.
+    }
+  };
+
+  const handleClearLog = async () => {
+    try {
+      await api.clearLog();
+      setLogText("");
+    } catch (e) {
+      setStatus(`${t(locale, "statusErrorPrefix")}: ${String(e)}`);
+    }
+  };
+
   return (
     <div className="settings-shell">
       <aside className="settings-nav">
@@ -129,6 +290,12 @@ export const SettingsPanel: React.FC<Props> = ({
           {t(locale, "navMonitors")}
         </button>
         <button
+          className={`nav-item ${tab === "ddc" ? "active" : ""}`}
+          onClick={() => setTab("ddc")}
+        >
+          {t(locale, "navDdc")}
+        </button>
+        <button
           className={`nav-item ${tab === "schedule" ? "active" : ""}`}
           onClick={() => setTab("schedule")}
         >
@@ -140,10 +307,20 @@ export const SettingsPanel: React.FC<Props> = ({
         >
           {t(locale, "navHotkeys")}
         </button>
+        <button
+          className={`nav-item ${tab === "diagnostics" ? "active" : ""}`}
+          onClick={() => setTab("diagnostics")}
+        >
+          {t(locale, "navDiagnostics")}
+        </button>
         {status && <div className="settings-status">{status}</div>}
       </aside>
 
       <main className="settings-content">
+        {config.safe_mode && (
+          <div className="warning-banner">{t(locale, "safeModeBanner")}</div>
+        )}
+
         {tab === "general" && (
           <>
             <h2>{t(locale, "headingGeneral")}</h2>
@@ -264,27 +441,80 @@ export const SettingsPanel: React.FC<Props> = ({
                   style={{ width: 76 }}
                 />
               </div>
+            </div>
 
+            <h3>{t(locale, "headingIdle")}</h3>
+            <div className="setting-group">
               <div className="setting-row">
                 <div>
-                  {t(locale, "debounceLabel")}
-                  <small>{t(locale, "debounceDesc")}</small>
+                  {t(locale, "idleEnabledLabel")}
+                  <small>{t(locale, "idleEnabledDesc")}</small>
                 </div>
                 <input
-                  type="number"
-                  min={10}
-                  max={500}
-                  value={config.debounce_ms}
+                  type="checkbox"
+                  className="fluent-toggle"
+                  checked={config.idle_dimming.enabled}
                   onChange={(e) =>
                     persist({
                       ...config,
-                      debounce_ms: clamp(Number(e.target.value) || 60, 10, 500),
+                      idle_dimming: {
+                        ...config.idle_dimming,
+                        enabled: e.target.checked,
+                      },
+                    })
+                  }
+                />
+              </div>
+              <div className="setting-row">
+                <span>{t(locale, "idleMinutesLabel")}</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={180}
+                  value={config.idle_dimming.idle_minutes}
+                  onChange={(e) =>
+                    persist({
+                      ...config,
+                      idle_dimming: {
+                        ...config.idle_dimming,
+                        idle_minutes: clamp(
+                          Number(e.target.value) || 10,
+                          1,
+                          180
+                        ),
+                      },
                     })
                   }
                   style={{ width: 76 }}
                 />
               </div>
+              <div className="setting-row">
+                <span>{t(locale, "idleDimLevelLabel")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={config.idle_dimming.dim_level}
+                  onChange={(e) =>
+                    persist({
+                      ...config,
+                      idle_dimming: {
+                        ...config.idle_dimming,
+                        dim_level: clamp(Number(e.target.value) || 0, 0, 100),
+                      },
+                    })
+                  }
+                  style={{ width: 76 }}
+                />
+              </div>
+            </div>
+          </>
+        )}
 
+        {tab === "monitors" && (
+          <>
+            <h2>{t(locale, "headingMonitors")}</h2>
+            <div className="setting-group">
               <div className="setting-row">
                 <div>
                   {t(locale, "sdrPrimaryLabel")}
@@ -302,7 +532,6 @@ export const SettingsPanel: React.FC<Props> = ({
                   }
                 />
               </div>
-
               <div className="setting-row">
                 <div>
                   {t(locale, "gammaFallbackLabel")}
@@ -322,7 +551,778 @@ export const SettingsPanel: React.FC<Props> = ({
               </div>
             </div>
 
-            <h3>{t(locale, "headingOsd")}</h3>
+            {sortedMonitors.length === 0 ? (
+              <div className="empty-state">{t(locale, "monitorsEmpty")}</div>
+            ) : (
+              sortedMonitors.map((m, idx) => {
+                const pref = config.monitors[m.id] ?? defaultPref(idx);
+                const draftVal =
+                  m.id in nameDrafts ? nameDrafts[m.id] : pref.custom_name ?? "";
+                const curveOpen = Boolean(openCurves[m.id]);
+                return (
+                  <div className="setting-group" key={m.id}>
+                    <div className="setting-row">
+                      <div>
+                        <strong>{pref.custom_name || m.name}</strong>
+                        <small>
+                          {m.id} · {m.backend}
+                        </small>
+                      </div>
+                      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                        <button
+                          type="button"
+                          className="btn-chip"
+                          disabled={idx === 0}
+                          title={t(locale, "moveUp")}
+                          onClick={() => moveMonitor(idx, -1)}
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-chip"
+                          disabled={idx === sortedMonitors.length - 1}
+                          title={t(locale, "moveDown")}
+                          onClick={() => moveMonitor(idx, 1)}
+                        >
+                          ↓
+                        </button>
+                        <label className="setting-inline-label">
+                          <input
+                            type="checkbox"
+                            className="fluent-toggle"
+                            checked={pref.hidden}
+                            onChange={(e) =>
+                              updateMonitorPref(m.id, { hidden: e.target.checked })
+                            }
+                          />
+                          {t(locale, "hideMonitor")}
+                        </label>
+                      </div>
+                    </div>
+
+                    <div className="setting-row">
+                      <span>{t(locale, "customName")}</span>
+                      <input
+                        type="text"
+                        placeholder={m.name}
+                        value={draftVal}
+                        onChange={(e) =>
+                          setNameDrafts((prev) => ({
+                            ...prev,
+                            [m.id]: e.target.value,
+                          }))
+                        }
+                        onBlur={() => commitMonitorName(m.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            commitMonitorName(m.id);
+                          }
+                        }}
+                        style={{ width: 220 }}
+                      />
+                    </div>
+
+                    <div className="setting-row setting-row-wrap">
+                      <label className="setting-inline-label">
+                        <span>{t(locale, "sdrOverrideLabel")}</span>
+                        <select
+                          value={triStateValue(pref.sdr_replaces_primary)}
+                          onChange={(e) =>
+                            updateMonitorPref(m.id, {
+                              sdr_replaces_primary: parseTriState(e.target.value),
+                            })
+                          }
+                        >
+                          <option value="inherit">{t(locale, "inheritGlobal")}</option>
+                          <option value="on">{t(locale, "overrideOn")}</option>
+                          <option value="off">{t(locale, "overrideOff")}</option>
+                        </select>
+                      </label>
+                      <label className="setting-inline-label">
+                        <span>{t(locale, "gammaOverrideLabel")}</span>
+                        <select
+                          value={triStateValue(pref.gamma_fallback)}
+                          onChange={(e) =>
+                            updateMonitorPref(m.id, {
+                              gamma_fallback: parseTriState(e.target.value),
+                            })
+                          }
+                        >
+                          <option value="inherit">{t(locale, "inheritGlobal")}</option>
+                          <option value="on">{t(locale, "overrideOn")}</option>
+                          <option value="off">{t(locale, "overrideOff")}</option>
+                        </select>
+                      </label>
+                    </div>
+
+                    <div className="setting-row">
+                      <div>
+                        <span>
+                          {t(locale, "orderLabel")} / {t(locale, "minRemapLabel")} /{" "}
+                          {t(locale, "maxRemapLabel")}
+                        </span>
+                        <small>{t(locale, "remapHint")}</small>
+                      </div>
+                      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                        <input
+                          type="number"
+                          value={pref.order}
+                          title={t(locale, "orderLabel")}
+                          onChange={(e) =>
+                            updateMonitorPref(m.id, {
+                              order: Number(e.target.value) || 0,
+                            })
+                          }
+                          style={{ width: 54 }}
+                        />
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          value={pref.min_remap}
+                          title={t(locale, "minRemapLabel")}
+                          onChange={(e) => {
+                            const nextMin = clamp(
+                              Number(e.target.value) || 0,
+                              0,
+                              100
+                            );
+                            updateMonitorPref(m.id, {
+                              min_remap: nextMin,
+                              max_remap: Math.max(nextMin, pref.max_remap),
+                            });
+                          }}
+                          style={{ width: 54 }}
+                        />
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          value={pref.max_remap}
+                          title={t(locale, "maxRemapLabel")}
+                          onChange={(e) => {
+                            const nextMax = clamp(
+                              Number(e.target.value) || 100,
+                              0,
+                              100
+                            );
+                            updateMonitorPref(m.id, {
+                              min_remap: Math.min(pref.min_remap, nextMax),
+                              max_remap: nextMax,
+                            });
+                          }}
+                          style={{ width: 54 }}
+                        />
+                        <button
+                          type="button"
+                          className="btn-chip"
+                          onClick={() =>
+                            setOpenCurves((prev) => ({
+                              ...prev,
+                              [m.id]: !prev[m.id],
+                            }))
+                          }
+                        >
+                          {t(locale, "curveToggle")}
+                        </button>
+                      </div>
+                    </div>
+
+                    {curveOpen && (
+                      <CurveEditor
+                        minRemap={pref.min_remap}
+                        maxRemap={pref.max_remap}
+                        curve={pref.calibration_curve}
+                        locale={locale}
+                        onCommit={(lo, hi, nextCurve: CurvePoint[]) =>
+                          updateMonitorPref(m.id, {
+                            min_remap: lo,
+                            max_remap: hi,
+                            calibration_curve: nextCurve,
+                          })
+                        }
+                      />
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </>
+        )}
+
+        {tab === "ddc" && (
+          <>
+            <h2>{t(locale, "headingDdc")}</h2>
+            <div className="setting-group">
+              <div className="setting-row">
+                <div>
+                  {t(locale, "safeModeLabel")}
+                  <small>{t(locale, "safeModeDesc")}</small>
+                </div>
+                <input
+                  type="checkbox"
+                  className="fluent-toggle"
+                  checked={config.safe_mode}
+                  onChange={(e) =>
+                    persist({ ...config, safe_mode: e.target.checked })
+                  }
+                />
+              </div>
+              <div className="setting-row">
+                <div>
+                  {t(locale, "debounceLabel")}
+                  <small>{t(locale, "debounceDesc")}</small>
+                </div>
+                <input
+                  type="number"
+                  min={25}
+                  max={250}
+                  value={config.debounce_ms}
+                  onChange={(e) =>
+                    persist({
+                      ...config,
+                      debounce_ms: clamp(Number(e.target.value) || 60, 25, 250),
+                    })
+                  }
+                  style={{ width: 76 }}
+                />
+              </div>
+              <div className="setting-row">
+                <div>
+                  {t(locale, "ddcRetriesLabel")}
+                  <small>{t(locale, "ddcRetriesDesc")}</small>
+                </div>
+                <input
+                  type="number"
+                  min={1}
+                  max={6}
+                  value={config.ddc_retries}
+                  onChange={(e) =>
+                    persist({
+                      ...config,
+                      ddc_retries: clamp(Number(e.target.value) || 3, 1, 6),
+                    })
+                  }
+                  style={{ width: 76 }}
+                />
+              </div>
+              <div className="setting-row">
+                <div>
+                  {t(locale, "ddcRetryDelayLabel")}
+                  <small>{t(locale, "ddcRetryDelayDesc")}</small>
+                </div>
+                <input
+                  type="number"
+                  min={15}
+                  max={200}
+                  value={config.ddc_retry_delay_ms}
+                  onChange={(e) =>
+                    persist({
+                      ...config,
+                      ddc_retry_delay_ms: clamp(
+                        Number(e.target.value) || 45,
+                        15,
+                        200
+                      ),
+                    })
+                  }
+                  style={{ width: 76 }}
+                />
+              </div>
+            </div>
+
+            <div className="setting-row" style={{ marginTop: 14, marginBottom: 8 }}>
+              <h3 style={{ margin: 0 }}>{t(locale, "headingCustomVcp")}</h3>
+              <button className="btn-primary" onClick={addCustomVcp}>
+                {t(locale, "addCustomVcp")}
+              </button>
+            </div>
+            {config.custom_vcp_codes.map((cv, idx) => (
+              <div className="setting-group" key={cv.id}>
+                <div className="setting-row setting-row-wrap">
+                  <input
+                    type="text"
+                    value={cv.name}
+                    placeholder={t(locale, "vcpNamePlaceholder")}
+                    onChange={(e) => {
+                      const next = [...config.custom_vcp_codes];
+                      next[idx] = { ...cv, name: e.target.value };
+                      persist({ ...config, custom_vcp_codes: next });
+                    }}
+                    style={{ width: 120 }}
+                  />
+                  <input
+                    type="text"
+                    defaultValue={formatHex(cv.code)}
+                    title={t(locale, "vcpCodeLabel")}
+                    onBlur={(e) => {
+                      const next = [...config.custom_vcp_codes];
+                      next[idx] = { ...cv, code: parseByte(e.target.value) };
+                      persist({ ...config, custom_vcp_codes: next });
+                    }}
+                    style={{ width: 64 }}
+                  />
+                  <input
+                    type="number"
+                    value={cv.min_value}
+                    title={t(locale, "vcpMinLabel")}
+                    onChange={(e) => {
+                      const next = [...config.custom_vcp_codes];
+                      next[idx] = {
+                        ...cv,
+                        min_value: Math.max(0, Number(e.target.value) || 0),
+                      };
+                      persist({ ...config, custom_vcp_codes: next });
+                    }}
+                    style={{ width: 58 }}
+                  />
+                  <input
+                    type="number"
+                    value={cv.max_value}
+                    title={t(locale, "vcpMaxLabel")}
+                    onChange={(e) => {
+                      const next = [...config.custom_vcp_codes];
+                      next[idx] = {
+                        ...cv,
+                        max_value: Math.max(1, Number(e.target.value) || 100),
+                      };
+                      persist({ ...config, custom_vcp_codes: next });
+                    }}
+                    style={{ width: 62 }}
+                  />
+                  <select
+                    value={cv.monitor_id ?? ""}
+                    onChange={(e) => {
+                      const next = [...config.custom_vcp_codes];
+                      next[idx] = {
+                        ...cv,
+                        monitor_id: e.target.value || null,
+                      };
+                      persist({ ...config, custom_vcp_codes: next });
+                    }}
+                  >
+                    <option value="">{t(locale, "allDisplays")}</option>
+                    {sortedMonitors.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {config.monitors[m.id]?.custom_name || m.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    className="btn-danger"
+                    onClick={() =>
+                      persist({
+                        ...config,
+                        custom_vcp_codes: config.custom_vcp_codes.filter(
+                          (item) => item.id !== cv.id
+                        ),
+                      })
+                    }
+                  >
+                    {t(locale, "delete")}
+                  </button>
+                </div>
+              </div>
+            ))}
+
+            <h3>{t(locale, "headingVcpTester")}</h3>
+            <div className="setting-group">
+              <div className="setting-row setting-row-wrap">
+                <select
+                  value={testMonitorId}
+                  onChange={(e) => setTestMonitorId(e.target.value)}
+                >
+                  {sortedMonitors.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {config.monitors[m.id]?.custom_name || m.name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  value={testVcpHex}
+                  onChange={(e) => setTestVcpHex(e.target.value)}
+                  style={{ width: 66 }}
+                  title={t(locale, "vcpCodeLabel")}
+                />
+                <input
+                  type="number"
+                  value={testVcpVal}
+                  onChange={(e) => setTestVcpVal(e.target.value)}
+                  placeholder={t(locale, "vcpValuePlaceholder")}
+                  style={{ width: 66 }}
+                />
+                <button
+                  className="btn-chip"
+                  disabled={!testMonitorId}
+                  onClick={async () => {
+                    try {
+                      const res = await api.readVcpRaw(
+                        testMonitorId,
+                        parseByte(testVcpHex)
+                      );
+                      setTestResult(
+                        `${formatHex(parseByte(testVcpHex))}: current=${res.current}, max=${res.max}`
+                      );
+                      setTestVcpVal(String(res.current));
+                    } catch (e) {
+                      setTestResult(String(e));
+                    }
+                  }}
+                >
+                  {t(locale, "vcpRead")}
+                </button>
+                <button
+                  className="btn-primary"
+                  disabled={!testMonitorId}
+                  onClick={async () => {
+                    try {
+                      const code = parseByte(testVcpHex);
+                      const val = Math.max(0, Number(testVcpVal) || 0);
+                      await api.setVcpRaw(testMonitorId, code, val);
+                      setTestResult(`OK: ${formatHex(code)} = ${val}`);
+                    } catch (e) {
+                      setTestResult(String(e));
+                    }
+                  }}
+                >
+                  {t(locale, "vcpWrite")}
+                </button>
+              </div>
+              {testResult && <div className="diag-path">{testResult}</div>}
+            </div>
+          </>
+        )}
+
+        {tab === "schedule" && (
+          <>
+            <h2>{t(locale, "headingSolar")}</h2>
+            <div className="setting-group">
+              <div className="setting-row setting-row-wrap">
+                <label className="setting-inline-label">
+                  <span>{t(locale, "latitudeLabel")}</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={config.solar_location.latitude}
+                    onChange={(e) =>
+                      persist({
+                        ...config,
+                        solar_location: {
+                          ...config.solar_location,
+                          latitude: Number(e.target.value) || 0,
+                        },
+                      })
+                    }
+                    style={{ width: 92 }}
+                  />
+                </label>
+                <label className="setting-inline-label">
+                  <span>{t(locale, "longitudeLabel")}</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={config.solar_location.longitude}
+                    onChange={(e) =>
+                      persist({
+                        ...config,
+                        solar_location: {
+                          ...config.solar_location,
+                          longitude: Number(e.target.value) || 0,
+                        },
+                      })
+                    }
+                    style={{ width: 92 }}
+                  />
+                </label>
+                <span className="solar-preview-pill">
+                  {t(locale, "solarTodayLabel")}:{" "}
+                  {solarPreview
+                    ? `☀ ${solarPreview.sunrise_hhmm} / ☾ ${solarPreview.sunset_hhmm}`
+                    : t(locale, "solarUnavailable")}
+                </span>
+              </div>
+              <div className="curve-presets">
+                {CITY_PRESETS.map((city) => (
+                  <button
+                    key={city.label}
+                    type="button"
+                    className="btn-chip"
+                    onClick={() =>
+                      persist({
+                        ...config,
+                        solar_location: {
+                          latitude: city.lat,
+                          longitude: city.lon,
+                        },
+                      })
+                    }
+                  >
+                    {city.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="setting-row" style={{ marginTop: 14, marginBottom: 10 }}>
+              <h2 style={{ margin: 0 }}>{t(locale, "headingSchedule")}</h2>
+              <button className="btn-primary" onClick={addTimeRule}>
+                {t(locale, "addRule")}
+              </button>
+            </div>
+            {config.time_adjustments.map((rule, idx) => (
+              <div className="setting-group" key={rule.id}>
+                <div className="setting-row setting-row-wrap">
+                  <input
+                    type="checkbox"
+                    className="fluent-toggle"
+                    checked={rule.enabled}
+                    onChange={(e) => {
+                      const next = [...config.time_adjustments];
+                      next[idx] = { ...rule, enabled: e.target.checked };
+                      persist({ ...config, time_adjustments: next });
+                    }}
+                  />
+                  <select
+                    value={rule.trigger}
+                    onChange={(e) => {
+                      const next = [...config.time_adjustments];
+                      next[idx] = {
+                        ...rule,
+                        trigger: e.target.value as ScheduleTrigger,
+                      };
+                      persist({ ...config, time_adjustments: next });
+                    }}
+                  >
+                    <option value="fixed_time">{t(locale, "triggerFixed")}</option>
+                    <option value="sunrise">{t(locale, "triggerSunrise")}</option>
+                    <option value="sunset">{t(locale, "triggerSunset")}</option>
+                  </select>
+                  {rule.trigger === "fixed_time" ? (
+                    <input
+                      type="time"
+                      value={rule.time_hhmm}
+                      onChange={(e) => {
+                        const next = [...config.time_adjustments];
+                        next[idx] = { ...rule, time_hhmm: e.target.value };
+                        persist({ ...config, time_adjustments: next });
+                      }}
+                    />
+                  ) : (
+                    <label className="setting-inline-label">
+                      <span>{t(locale, "offsetMinLabel")}</span>
+                      <input
+                        type="number"
+                        min={-180}
+                        max={180}
+                        value={rule.solar_offset_minutes}
+                        onChange={(e) => {
+                          const next = [...config.time_adjustments];
+                          next[idx] = {
+                            ...rule,
+                            solar_offset_minutes: clamp(
+                              Number(e.target.value) || 0,
+                              -180,
+                              180
+                            ),
+                          };
+                          persist({ ...config, time_adjustments: next });
+                        }}
+                        style={{ width: 64 }}
+                      />
+                    </label>
+                  )}
+                  <label className="setting-inline-label">
+                    <span>%</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={rule.brightness}
+                      onChange={(e) => {
+                        const next = [...config.time_adjustments];
+                        next[idx] = {
+                          ...rule,
+                          brightness: clamp(Number(e.target.value) || 0, 0, 100),
+                        };
+                        persist({ ...config, time_adjustments: next });
+                      }}
+                      style={{ width: 58 }}
+                    />
+                  </label>
+                  <label className="setting-inline-label">
+                    <span>{t(locale, "fadeSecLabel")}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={600}
+                      value={rule.transition_secs}
+                      onChange={(e) => {
+                        const next = [...config.time_adjustments];
+                        next[idx] = {
+                          ...rule,
+                          transition_secs: clamp(
+                            Number(e.target.value) || 0,
+                            0,
+                            600
+                          ),
+                        };
+                        persist({ ...config, time_adjustments: next });
+                      }}
+                      style={{ width: 62 }}
+                    />
+                  </label>
+                  <select
+                    value={rule.monitor_id ?? ""}
+                    onChange={(e) => {
+                      const next = [...config.time_adjustments];
+                      next[idx] = {
+                        ...rule,
+                        monitor_id: e.target.value || null,
+                      };
+                      persist({ ...config, time_adjustments: next });
+                    }}
+                  >
+                    <option value="">{t(locale, "allDisplays")}</option>
+                    {sortedMonitors.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {config.monitors[m.id]?.custom_name || m.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    className="btn-danger"
+                    onClick={() =>
+                      persist({
+                        ...config,
+                        time_adjustments: config.time_adjustments.filter(
+                          (r) => r.id !== rule.id
+                        ),
+                      })
+                    }
+                  >
+                    {t(locale, "delete")}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </>
+        )}
+
+        {tab === "hotkeys" && (
+          <>
+            <div className="setting-row" style={{ marginBottom: 12 }}>
+              <h2 style={{ margin: 0 }}>{t(locale, "headingHotkeys")}</h2>
+              <button className="btn-primary" onClick={addHotkey}>
+                {t(locale, "addHotkey")}
+              </button>
+            </div>
+            {config.hotkeys.map((hk, idx) => {
+              const needsValue =
+                hk.action !== "toggle_link_all" && hk.action !== "power_off";
+              return (
+                <div className="setting-group" key={hk.id}>
+                  <div className="setting-row setting-row-wrap">
+                    <HotkeyRecorder
+                      value={hk.accelerator}
+                      locale={locale}
+                      onCommit={(accelerator) => {
+                        const next = [...config.hotkeys];
+                        next[idx] = { ...hk, accelerator };
+                        persist({ ...config, hotkeys: next });
+                      }}
+                    />
+                    <select
+                      value={hk.action}
+                      onChange={(e) => {
+                        const next = [...config.hotkeys];
+                        next[idx] = {
+                          ...hk,
+                          action: e.target.value as HotkeyAction,
+                        };
+                        persist({ ...config, hotkeys: next });
+                      }}
+                    >
+                      <option value="increase_brightness">
+                        {t(locale, "actionIncrease")}
+                      </option>
+                      <option value="decrease_brightness">
+                        {t(locale, "actionDecrease")}
+                      </option>
+                      <option value="set_brightness">
+                        {t(locale, "actionSet")}
+                      </option>
+                      <option value="switch_input_source">
+                        {t(locale, "actionInput")}
+                      </option>
+                      <option value="toggle_link_all">
+                        {t(locale, "actionToggleLink")}
+                      </option>
+                      <option value="power_off">
+                        {t(locale, "actionPowerOff")}
+                      </option>
+                    </select>
+                    <select
+                      value={hk.monitor_id ?? ""}
+                      title={t(locale, "targetLabel")}
+                      onChange={(e) => {
+                        const next = [...config.hotkeys];
+                        next[idx] = {
+                          ...hk,
+                          monitor_id: e.target.value || null,
+                        };
+                        persist({ ...config, hotkeys: next });
+                      }}
+                    >
+                      <option value="">{t(locale, "allDisplays")}</option>
+                      {sortedMonitors.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {config.monitors[m.id]?.custom_name || m.name}
+                        </option>
+                      ))}
+                    </select>
+                    {needsValue && (
+                      <input
+                        type="number"
+                        value={hk.value}
+                        title={t(locale, "valueLabel")}
+                        onChange={(e) => {
+                          const next = [...config.hotkeys];
+                          next[idx] = {
+                            ...hk,
+                            value: Number(e.target.value) || 0,
+                          };
+                          persist({ ...config, hotkeys: next });
+                        }}
+                        style={{ width: 60 }}
+                      />
+                    )}
+                    <button
+                      className="btn-danger"
+                      onClick={() =>
+                        persist({
+                          ...config,
+                          hotkeys: config.hotkeys.filter((h) => h.id !== hk.id),
+                        })
+                      }
+                    >
+                      {t(locale, "delete")}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+
+            <div className="setting-row" style={{ marginTop: 16, marginBottom: 8 }}>
+              <h3 style={{ margin: 0 }}>{t(locale, "headingOsd")}</h3>
+              <button
+                className="btn-chip"
+                onClick={() => api.testOsd().catch(() => {})}
+              >
+                {t(locale, "testOsd")}
+              </button>
+            </div>
             <div className="setting-group">
               <div className="setting-row">
                 <div>
@@ -410,376 +1410,100 @@ export const SettingsPanel: React.FC<Props> = ({
                 </select>
               </div>
             </div>
+          </>
+        )}
 
-            <h3>{t(locale, "headingIdle")}</h3>
+        {tab === "diagnostics" && (
+          <>
+            <div className="setting-row" style={{ marginBottom: 12 }}>
+              <h2 style={{ margin: 0 }}>{t(locale, "headingDiagnostics")}</h2>
+              <button
+                className="btn-chip"
+                onClick={() => api.openDataFolder().catch(() => {})}
+              >
+                {t(locale, "openDataFolder")}
+              </button>
+            </div>
             <div className="setting-group">
-              <div className="setting-row">
-                <div>
-                  {t(locale, "idleEnabledLabel")}
-                  <small>{t(locale, "idleEnabledDesc")}</small>
-                </div>
-                <input
-                  type="checkbox"
-                  className="fluent-toggle"
-                  checked={config.idle_dimming.enabled}
-                  onChange={(e) =>
-                    persist({
-                      ...config,
-                      idle_dimming: {
-                        ...config.idle_dimming,
-                        enabled: e.target.checked,
-                      },
-                    })
-                  }
-                />
+              <div className="diag-kv">
+                <span>{t(locale, "diagVersion")}</span>
+                <strong>v{diag?.version ?? "—"}</strong>
               </div>
-              <div className="setting-row">
-                <span>{t(locale, "idleMinutesLabel")}</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={180}
-                  value={config.idle_dimming.idle_minutes}
-                  onChange={(e) =>
-                    persist({
-                      ...config,
-                      idle_dimming: {
-                        ...config.idle_dimming,
-                        idle_minutes: clamp(
-                          Number(e.target.value) || 10,
-                          1,
-                          180
-                        ),
-                      },
-                    })
-                  }
-                  style={{ width: 76 }}
-                />
+              <div className="diag-kv">
+                <span>{t(locale, "diagMode")}</span>
+                <span className="badge">
+                  {diag?.portable_mode
+                    ? t(locale, "diagModePortable")
+                    : t(locale, "diagModeStandard")}
+                </span>
               </div>
-              <div className="setting-row">
-                <span>{t(locale, "idleDimLevelLabel")}</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={config.idle_dimming.dim_level}
-                  onChange={(e) =>
-                    persist({
-                      ...config,
-                      idle_dimming: {
-                        ...config.idle_dimming,
-                        dim_level: clamp(Number(e.target.value) || 0, 0, 100),
-                      },
-                    })
-                  }
-                  style={{ width: 76 }}
-                />
+              <div className="diag-kv">
+                <span>{t(locale, "diagConfigPath")}</span>
+                <span className="diag-path">{diag?.config_path ?? "—"}</span>
+              </div>
+              <div className="diag-kv">
+                <span>{t(locale, "diagLogPath")}</span>
+                <span className="diag-path">{diag?.log_path ?? "—"}</span>
               </div>
             </div>
-          </>
-        )}
 
-        {tab === "monitors" && (
-          <>
-            <h2>{t(locale, "headingMonitors")}</h2>
-            {monitors.length === 0 ? (
-              <div className="empty-state">{t(locale, "monitorsEmpty")}</div>
-            ) : (
-              monitors.map((m, idx) => {
-                const pref = config.monitors[m.id] ?? {
-                  custom_name: null,
-                  hidden: false,
-                  order: idx,
-                  min_remap: 0,
-                  max_remap: 100,
-                };
-                return (
-                  <div className="setting-group" key={m.id}>
+            <h3>{t(locale, "headingMonitorsDiag")}</h3>
+            <div className="setting-group">
+              {sortedMonitors.length === 0 ? (
+                <div className="empty-state">{t(locale, "monitorsEmpty")}</div>
+              ) : (
+                sortedMonitors.map((m) => (
+                  <div key={m.id}>
                     <div className="setting-row">
                       <div>
-                        <strong>{m.name}</strong>
-                        <small>{m.id}</small>
+                        <strong>{config.monitors[m.id]?.custom_name || m.name}</strong>
+                        <small>
+                          {m.backend} · {m.brightness}% · HDR={String(m.hdr_enabled)} ·{" "}
+                          {m.id}
+                        </small>
                       </div>
-                      <label className="setting-inline-label">
-                        <input
-                          type="checkbox"
-                          className="fluent-toggle"
-                          checked={pref.hidden}
-                          onChange={(e) =>
-                            updateMonitorPref(m.id, { hidden: e.target.checked })
-                          }
-                        />
-                        {t(locale, "hideMonitor")}
-                      </label>
-                    </div>
-                    <div className="setting-row">
-                      <span>{t(locale, "customName")}</span>
-                      <input
-                        type="text"
-                        placeholder={m.name}
-                        value={pref.custom_name ?? ""}
-                        onChange={(e) =>
-                          updateMonitorPref(m.id, {
-                            custom_name: e.target.value.trim() || null,
-                          })
-                        }
-                        style={{ width: 220 }}
-                      />
-                    </div>
-                    <div className="setting-row">
-                      <div>
-                        <span>
-                          {t(locale, "orderLabel")} / {t(locale, "minRemapLabel")} /{" "}
-                          {t(locale, "maxRemapLabel")}
-                        </span>
-                        <small>{t(locale, "remapHint")}</small>
-                      </div>
-                      <div style={{ display: "flex", gap: 6 }}>
-                        <input
-                          type="number"
-                          value={pref.order}
-                          title={t(locale, "orderLabel")}
-                          onChange={(e) =>
-                            updateMonitorPref(m.id, {
-                              order: Number(e.target.value) || 0,
-                            })
-                          }
-                          style={{ width: 58 }}
-                        />
-                        <input
-                          type="number"
-                          min={0}
-                          max={100}
-                          value={pref.min_remap}
-                          title={t(locale, "minRemapLabel")}
-                          onChange={(e) => {
-                            const nextMin = clamp(
-                              Number(e.target.value) || 0,
-                              0,
-                              100
-                            );
-                            updateMonitorPref(m.id, {
-                              min_remap: nextMin,
-                              max_remap: Math.max(nextMin, pref.max_remap),
-                            });
+                      {m.backend === "ddc_ci" && (
+                        <button
+                          className="btn-chip"
+                          onClick={async () => {
+                            try {
+                              const caps = await api.getMonitorCapabilities(m.id);
+                              setCapsMap((prev) => ({ ...prev, [m.id]: caps }));
+                            } catch (e) {
+                              setCapsMap((prev) => ({
+                                ...prev,
+                                [m.id]: String(e),
+                              }));
+                            }
                           }}
-                          style={{ width: 58 }}
-                        />
-                        <input
-                          type="number"
-                          min={0}
-                          max={100}
-                          value={pref.max_remap}
-                          title={t(locale, "maxRemapLabel")}
-                          onChange={(e) => {
-                            const nextMax = clamp(
-                              Number(e.target.value) || 100,
-                              0,
-                              100
-                            );
-                            updateMonitorPref(m.id, {
-                              min_remap: Math.min(pref.min_remap, nextMax),
-                              max_remap: nextMax,
-                            });
-                          }}
-                          style={{ width: 58 }}
-                        />
-                      </div>
+                        >
+                          {t(locale, "readCapabilities")}
+                        </button>
+                      )}
                     </div>
+                    {capsMap[m.id] && <div className="caps-box">{capsMap[m.id]}</div>}
                   </div>
-                );
-              })
-            )}
-          </>
-        )}
-
-        {tab === "schedule" && (
-          <>
-            <div className="setting-row" style={{ marginBottom: 12 }}>
-              <h2 style={{ margin: 0 }}>{t(locale, "headingSchedule")}</h2>
-              <button className="btn-primary" onClick={addTimeRule}>
-                {t(locale, "addRule")}
-              </button>
+                ))
+              )}
             </div>
-            {config.time_adjustments.map((rule, idx) => (
-              <div className="setting-group" key={rule.id}>
-                <div className="setting-row">
-                  <input
-                    type="checkbox"
-                    className="fluent-toggle"
-                    checked={rule.enabled}
-                    onChange={(e) => {
-                      const next = [...config.time_adjustments];
-                      next[idx] = { ...rule, enabled: e.target.checked };
-                      persist({ ...config, time_adjustments: next });
-                    }}
-                  />
-                  <input
-                    type="time"
-                    value={rule.time_hhmm}
-                    onChange={(e) => {
-                      const next = [...config.time_adjustments];
-                      next[idx] = { ...rule, time_hhmm: e.target.value };
-                      persist({ ...config, time_adjustments: next });
-                    }}
-                  />
-                  <input
-                    type="number"
-                    min={0}
-                    max={100}
-                    value={rule.brightness}
-                    onChange={(e) => {
-                      const next = [...config.time_adjustments];
-                      next[idx] = {
-                        ...rule,
-                        brightness: clamp(Number(e.target.value) || 0, 0, 100),
-                      };
-                      persist({ ...config, time_adjustments: next });
-                    }}
-                    style={{ width: 64 }}
-                  />
-                  <select
-                    value={rule.monitor_id ?? ""}
-                    onChange={(e) => {
-                      const next = [...config.time_adjustments];
-                      next[idx] = {
-                        ...rule,
-                        monitor_id: e.target.value || null,
-                      };
-                      persist({ ...config, time_adjustments: next });
-                    }}
-                  >
-                    <option value="">{t(locale, "allDisplays")}</option>
-                    {monitors.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {config.monitors[m.id]?.custom_name || m.name}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    className="btn-danger"
-                    onClick={() =>
-                      persist({
-                        ...config,
-                        time_adjustments: config.time_adjustments.filter(
-                          (r) => r.id !== rule.id
-                        ),
-                      })
-                    }
-                  >
-                    {t(locale, "delete")}
-                  </button>
-                </div>
+
+            <div className="setting-row" style={{ marginTop: 14, marginBottom: 8 }}>
+              <h3 style={{ margin: 0 }}>{t(locale, "headingLogs")}</h3>
+              <div style={{ display: "flex", gap: 6 }}>
+                <button className="btn-chip" onClick={refreshDiagnostics}>
+                  {t(locale, "logRefresh")}
+                </button>
+                <button className="btn-chip" onClick={handleCopyLog}>
+                  {copiedLog ? t(locale, "logCopied") : t(locale, "logCopy")}
+                </button>
+                <button className="btn-danger" onClick={handleClearLog}>
+                  {t(locale, "logClear")}
+                </button>
               </div>
-            ))}
-          </>
-        )}
-
-        {tab === "hotkeys" && (
-          <>
-            <div className="setting-row" style={{ marginBottom: 12 }}>
-              <h2 style={{ margin: 0 }}>{t(locale, "headingHotkeys")}</h2>
-              <button className="btn-primary" onClick={addHotkey}>
-                {t(locale, "addHotkey")}
-              </button>
             </div>
-            {config.hotkeys.map((hk, idx) => {
-              const needsValue =
-                hk.action !== "toggle_link_all" && hk.action !== "power_off";
-              return (
-                <div className="setting-group" key={hk.id}>
-                  <div className="setting-row setting-row-wrap">
-                    <input
-                      type="text"
-                      value={hk.accelerator}
-                      placeholder={t(locale, "hotkeyPlaceholder")}
-                      onChange={(e) => {
-                        const next = [...config.hotkeys];
-                        next[idx] = { ...hk, accelerator: e.target.value };
-                        persist({ ...config, hotkeys: next });
-                      }}
-                      style={{ width: 132 }}
-                    />
-                    <select
-                      value={hk.action}
-                      onChange={(e) => {
-                        const next = [...config.hotkeys];
-                        next[idx] = {
-                          ...hk,
-                          action: e.target.value as HotkeyAction,
-                        };
-                        persist({ ...config, hotkeys: next });
-                      }}
-                    >
-                      <option value="increase_brightness">
-                        {t(locale, "actionIncrease")}
-                      </option>
-                      <option value="decrease_brightness">
-                        {t(locale, "actionDecrease")}
-                      </option>
-                      <option value="set_brightness">
-                        {t(locale, "actionSet")}
-                      </option>
-                      <option value="switch_input_source">
-                        {t(locale, "actionInput")}
-                      </option>
-                      <option value="toggle_link_all">
-                        {t(locale, "actionToggleLink")}
-                      </option>
-                      <option value="power_off">
-                        {t(locale, "actionPowerOff")}
-                      </option>
-                    </select>
-                    <select
-                      value={hk.monitor_id ?? ""}
-                      title={t(locale, "targetLabel")}
-                      onChange={(e) => {
-                        const next = [...config.hotkeys];
-                        next[idx] = {
-                          ...hk,
-                          monitor_id: e.target.value || null,
-                        };
-                        persist({ ...config, hotkeys: next });
-                      }}
-                    >
-                      <option value="">{t(locale, "allDisplays")}</option>
-                      {monitors.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {config.monitors[m.id]?.custom_name || m.name}
-                        </option>
-                      ))}
-                    </select>
-                    {needsValue && (
-                      <input
-                        type="number"
-                        value={hk.value}
-                        title={t(locale, "valueLabel")}
-                        onChange={(e) => {
-                          const next = [...config.hotkeys];
-                          next[idx] = {
-                            ...hk,
-                            value: Number(e.target.value) || 0,
-                          };
-                          persist({ ...config, hotkeys: next });
-                        }}
-                        style={{ width: 60 }}
-                      />
-                    )}
-                    <button
-                      className="btn-danger"
-                      onClick={() =>
-                        persist({
-                          ...config,
-                          hotkeys: config.hotkeys.filter((h) => h.id !== hk.id),
-                        })
-                      }
-                    >
-                      {t(locale, "delete")}
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
+            <pre className="log-viewer">
+              {logText || t(locale, "logEmpty")}
+            </pre>
           </>
         )}
       </main>

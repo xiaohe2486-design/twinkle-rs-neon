@@ -171,7 +171,10 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 crate::spawn_refresh_async(app);
             }
             "settings" => {
-                let _ = commands::open_settings_window(app.clone());
+                let h = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = commands::open_settings_window(h).await;
+                });
             }
             "quit" => {
                 let state = app.state::<AppState>();

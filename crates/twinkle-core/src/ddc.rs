@@ -10,6 +10,17 @@
 use crate::display_config::DisplayTargetMeta;
 use crate::error::{CoreError, CoreResult};
 use crate::monitor::{MonitorInfo, VcpCode, VcpValue};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+static DDC_RETRIES: AtomicU32 = AtomicU32::new(3);
+static DDC_RETRY_DELAY_MS: AtomicU64 = AtomicU64::new(45);
+
+/// Configures runtime DDC/CI retry count (`1..=6`) and inter-retry delay (`15..=200` ms).
+pub fn set_ddc_timing(retries: u32, retry_delay_ms: u64) {
+    DDC_RETRIES.store(retries.clamp(1, 6), Ordering::Relaxed);
+    DDC_RETRY_DELAY_MS.store(retry_delay_ms.clamp(15, 200), Ordering::Relaxed);
+}
 
 #[cfg(windows)]
 mod imp {
@@ -17,7 +28,6 @@ mod imp {
     use crate::capabilities::MonitorCapabilities;
     use crate::display_config::wmi_instance_matches_device_path;
     use crate::monitor::{mask_input_source, normalize_vcp, MonitorBackend};
-    use std::collections::HashMap;
     use std::mem::size_of;
     use std::sync::{Arc, Mutex, OnceLock};
     use std::thread;
@@ -37,8 +47,6 @@ mod imp {
     };
 
     const MONITORINFOF_PRIMARY: u32 = 1;
-    const DDC_RETRIES: usize = 3;
-    const DDC_RETRY_DELAY_MS: u64 = 45;
 
     /// Single owned `PHYSICAL_MONITOR` handle destroyed safely via `DestroyPhysicalMonitors`.
     struct OwnedPhysicalMonitor(PHYSICAL_MONITOR);
@@ -252,7 +260,9 @@ mod imp {
 
     fn read_vcp_with_retry(pm: &PHYSICAL_MONITOR, code: u8) -> Option<VcpValue> {
         let handle = pm.hPhysicalMonitor;
-        for attempt in 0..DDC_RETRIES {
+        let retries = DDC_RETRIES.load(Ordering::Relaxed).clamp(1, 6) as usize;
+        let delay = Duration::from_millis(DDC_RETRY_DELAY_MS.load(Ordering::Relaxed).clamp(15, 200));
+        for attempt in 0..retries {
             let mut vcp_type = MC_VCP_CODE_TYPE::default();
             let mut current: u32 = 0;
             let mut max: u32 = 0;
@@ -272,8 +282,8 @@ mod imp {
                 return Some(VcpValue { current, max });
             }
 
-            if attempt + 1 < DDC_RETRIES {
-                thread::sleep(Duration::from_millis(DDC_RETRY_DELAY_MS));
+            if attempt + 1 < retries {
+                thread::sleep(delay);
             }
         }
         None
@@ -281,14 +291,16 @@ mod imp {
 
     fn write_vcp_with_retry(pm: &PHYSICAL_MONITOR, code: u8, value: u32) -> bool {
         let handle = pm.hPhysicalMonitor;
-        for attempt in 0..DDC_RETRIES {
+        let retries = DDC_RETRIES.load(Ordering::Relaxed).clamp(1, 6) as usize;
+        let delay = Duration::from_millis(DDC_RETRY_DELAY_MS.load(Ordering::Relaxed).clamp(15, 200));
+        for attempt in 0..retries {
             // SAFETY: `handle` is valid for the lifetime of the enclosing guard.
             let res = unsafe { SetVCPFeature(handle, code, value) };
             if res != 0 {
                 return true;
             }
-            if attempt + 1 < DDC_RETRIES {
-                thread::sleep(Duration::from_millis(DDC_RETRY_DELAY_MS));
+            if attempt + 1 < retries {
+                thread::sleep(delay);
             }
         }
         false
@@ -296,7 +308,9 @@ mod imp {
 
     fn read_capabilities_with_retry(pm: &PHYSICAL_MONITOR) -> Option<String> {
         let handle = pm.hPhysicalMonitor;
-        for attempt in 0..DDC_RETRIES {
+        let retries = DDC_RETRIES.load(Ordering::Relaxed).clamp(1, 6) as usize;
+        let delay = Duration::from_millis(DDC_RETRY_DELAY_MS.load(Ordering::Relaxed).clamp(15, 200));
+        for attempt in 0..retries {
             let mut len: u32 = 0;
             // SAFETY: `handle` is valid for the lifetime of the enclosing guard.
             let len_ok = unsafe { GetCapabilitiesStringLength(handle, &mut len) };
@@ -313,8 +327,8 @@ mod imp {
                 }
             }
 
-            if attempt + 1 < DDC_RETRIES {
-                thread::sleep(Duration::from_millis(DDC_RETRY_DELAY_MS));
+            if attempt + 1 < retries {
+                thread::sleep(delay);
             }
         }
         None
@@ -375,10 +389,20 @@ mod imp {
         targets: &[DisplayTargetMeta],
         wmi_instances: &[String],
         enable_gamma_fallback: bool,
+        gamma_overrides: &HashMap<String, bool>,
+        safe_mode: bool,
     ) -> CoreResult<Vec<MonitorInfo>> {
         invalidate_handle_cache();
         let raw_displays = enumerate_raw_displays()?;
         let mut results = Vec::new();
+
+        let gamma_for = |t: &DisplayTargetMeta| -> bool {
+            gamma_overrides
+                .get(&format!("gamma::{}", t.stable_id))
+                .or_else(|| gamma_overrides.get(&format!("ddc::{}", t.stable_id)))
+                .copied()
+                .unwrap_or(enable_gamma_fallback)
+        };
 
         for raw in raw_displays {
             let target = find_target(targets, &raw.device_name);
@@ -406,7 +430,7 @@ mod imp {
                         raw.device_name, e
                     );
                     if let Some(t) = target {
-                        if let Some(fb) = make_fallback_monitor(t, raw.is_primary, enable_gamma_fallback) {
+                        if let Some(fb) = make_fallback_monitor(t, raw.is_primary, gamma_for(t)) {
                             results.push(fb);
                         }
                     }
@@ -443,64 +467,77 @@ mod imp {
                 else {
                     debug!("Monitor {} does not respond to DDC/CI VCP 0x10", id);
                     if let Some(t) = target {
-                        if let Some(fb) =
-                            make_fallback_monitor(t, raw.is_primary, enable_gamma_fallback)
-                        {
+                        if let Some(fb) = make_fallback_monitor(t, raw.is_primary, gamma_for(t)) {
                             results.push(fb);
                         }
                     }
                     continue;
                 };
 
-                // Best-effort MCCS capabilities parse to avoid pointless retries on unsupported VCPs.
-                let caps = read_capabilities_with_retry(pm)
-                    .map(|raw_caps| MonitorCapabilities::parse(&raw_caps));
-                let has_vcp_list = caps.as_ref().is_some_and(|c| !c.vcp_features.is_empty());
-
-                let should_probe = |code: u8| -> bool {
-                    if has_vcp_list {
-                        caps.as_ref().is_some_and(|c| c.supports_vcp(code))
-                    } else {
-                        true
-                    }
-                };
-
                 let max_b = brightness_vcp.max.max(1);
                 let norm_b = normalize_vcp(brightness_vcp.current, 0, max_b);
 
-                let (contrast, max_contrast) = if should_probe(VcpCode::Contrast.as_byte()) {
-                    read_vcp_with_retry(pm, VcpCode::Contrast.as_byte())
-                        .map(|v| {
-                            let m = v.max.max(1);
-                            (Some(normalize_vcp(v.current, 0, m)), m)
-                        })
-                        .unwrap_or((None, 100))
-                } else {
-                    (None, 100)
-                };
+                let (contrast, max_contrast, volume, max_volume, input_source, supported_inputs) =
+                    if safe_mode {
+                        debug!("Safe Mode active: probing VCP 0x10 only for {id}");
+                        (None, 100, None, 100, None, Vec::new())
+                    } else {
+                        // Best-effort MCCS capabilities parse to avoid pointless retries on unsupported VCPs.
+                        let caps = read_capabilities_with_retry(pm)
+                            .map(|raw_caps| MonitorCapabilities::parse(&raw_caps));
+                        let has_vcp_list = caps.as_ref().is_some_and(|c| !c.vcp_features.is_empty());
 
-                let (volume, max_volume) = if should_probe(VcpCode::Volume.as_byte()) {
-                    read_vcp_with_retry(pm, VcpCode::Volume.as_byte())
-                        .map(|v| {
-                            let m = v.max.max(1);
-                            (Some(normalize_vcp(v.current, 0, m)), m)
-                        })
-                        .unwrap_or((None, 100))
-                } else {
-                    (None, 100)
-                };
+                        let should_probe = |code: u8| -> bool {
+                            if has_vcp_list {
+                                caps.as_ref().is_some_and(|c| c.supports_vcp(code))
+                            } else {
+                                true
+                            }
+                        };
 
-                let input_source = if should_probe(VcpCode::InputSource.as_byte()) {
-                    read_vcp_with_retry(pm, VcpCode::InputSource.as_byte())
-                        .map(|v| mask_input_source(v.current))
-                } else {
-                    None
-                };
+                        let (contrast, max_contrast) = if should_probe(VcpCode::Contrast.as_byte()) {
+                            read_vcp_with_retry(pm, VcpCode::Contrast.as_byte())
+                                .map(|v| {
+                                    let m = v.max.max(1);
+                                    (Some(normalize_vcp(v.current, 0, m)), m)
+                                })
+                                .unwrap_or((None, 100))
+                        } else {
+                            (None, 100)
+                        };
 
-                let supported_inputs = caps
-                    .as_ref()
-                    .map(MonitorCapabilities::input_sources)
-                    .unwrap_or_default();
+                        let (volume, max_volume) = if should_probe(VcpCode::Volume.as_byte()) {
+                            read_vcp_with_retry(pm, VcpCode::Volume.as_byte())
+                                .map(|v| {
+                                    let m = v.max.max(1);
+                                    (Some(normalize_vcp(v.current, 0, m)), m)
+                                })
+                                .unwrap_or((None, 100))
+                        } else {
+                            (None, 100)
+                        };
+
+                        let input_source = if should_probe(VcpCode::InputSource.as_byte()) {
+                            read_vcp_with_retry(pm, VcpCode::InputSource.as_byte())
+                                .map(|v| mask_input_source(v.current))
+                        } else {
+                            None
+                        };
+
+                        let supported_inputs = caps
+                            .as_ref()
+                            .map(MonitorCapabilities::input_sources)
+                            .unwrap_or_default();
+
+                        (
+                            contrast,
+                            max_contrast,
+                            volume,
+                            max_volume,
+                            input_source,
+                            supported_inputs,
+                        )
+                    };
 
                 cache_insert(id.clone(), owned);
 
@@ -679,6 +716,8 @@ mod imp {
         _targets: &[DisplayTargetMeta],
         _wmi_instances: &[String],
         _enable_gamma_fallback: bool,
+        _gamma_overrides: &HashMap<String, bool>,
+        _safe_mode: bool,
     ) -> CoreResult<Vec<MonitorInfo>> {
         Err(CoreError::UnsupportedPlatform)
     }

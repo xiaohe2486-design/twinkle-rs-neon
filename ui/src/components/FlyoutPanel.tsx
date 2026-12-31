@@ -113,6 +113,10 @@ export const FlyoutPanel: React.FC<Props> = ({
     api.setVcp(monitorId, feature, value).catch(() => {});
   };
 
+  const handleCustomVcp = (monitorId: string, code: number, value: number) => {
+    api.setVcpRaw(monitorId, code, value).catch(() => {});
+  };
+
   const toggleLinkAll = () => {
     const next = { ...config, link_all_displays: !config.link_all_displays };
     onConfigChange(next);
@@ -235,11 +239,19 @@ export const FlyoutPanel: React.FC<Props> = ({
               monitor={m}
               displayName={config.monitors[m.id]?.custom_name || m.name}
               inputSources={inputSources}
+              customVcpCodes={
+                config.safe_mode
+                  ? []
+                  : config.custom_vcp_codes.filter(
+                      (cv) => cv.monitor_id === null || cv.monitor_id === m.id
+                    )
+              }
               scrollStep={config.scroll_step}
               locale={locale}
               cancelSignal={cancelSignal}
               onBrightnessChange={handleBrightness}
               onVcpChange={handleVcp}
+              onCustomVcpChange={handleCustomVcp}
             />
           ))}
         </div>

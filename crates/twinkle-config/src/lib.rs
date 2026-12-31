@@ -2,6 +2,7 @@ pub mod autostart;
 pub mod logging;
 pub mod remap;
 pub mod scheduler;
+pub mod solar;
 pub mod store;
 
 use serde::{Deserialize, Serialize};
@@ -105,6 +106,63 @@ impl Default for IdleDimmingConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CurvePoint {
+    /// Logical slider percentage (`0..=100`).
+    pub logical: u32,
+    /// Mapped hardware percentage (`0..=100`).
+    pub hardware: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleTrigger {
+    #[default]
+    FixedTime,
+    Sunrise,
+    Sunset,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SolarLocationConfig {
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
+impl Default for SolarLocationConfig {
+    fn default() -> Self {
+        Self {
+            latitude: 35.6762,
+            longitude: 139.6503,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomVcpCode {
+    pub id: String,
+    pub name: String,
+    pub code: u8,
+    pub min_value: u32,
+    pub max_value: u32,
+    pub monitor_id: Option<String>,
+}
+
+impl Default for CustomVcpCode {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            code: 0x10,
+            min_value: 0,
+            max_value: 100,
+            monitor_id: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MonitorPreference {
@@ -115,6 +173,12 @@ pub struct MonitorPreference {
     pub min_remap: u32,
     /// Optional remapped hardware ceiling (0..=100).
     pub max_remap: u32,
+    /// Optional multi-point calibration curve (empty = linear `min_remap..=max_remap`).
+    pub calibration_curve: Vec<CurvePoint>,
+    /// Optional per-monitor override for HDR SDR-white-level replacing primary slider.
+    pub sdr_replaces_primary: Option<bool>,
+    /// Optional per-monitor override for Gamma software dimming fallback.
+    pub gamma_fallback: Option<bool>,
 }
 
 impl Default for MonitorPreference {
@@ -125,20 +189,45 @@ impl Default for MonitorPreference {
             order: 0,
             min_remap: 0,
             max_remap: 100,
+            calibration_curve: Vec::new(),
+            sdr_replaces_primary: None,
+            gamma_fallback: None,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TimeAdjustmentRule {
     pub id: String,
     pub enabled: bool,
-    /// 24-hour local time in "HH:MM" format, e.g. "21:30".
+    /// Trigger source: fixed local time, NOAA sunrise, or NOAA sunset.
+    pub trigger: ScheduleTrigger,
+    /// 24-hour local time in "HH:MM" format, e.g. "21:30" (used when `trigger == FixedTime`).
     pub time_hhmm: String,
+    /// Signed offset in minutes (`-180..=180`) applied to sunrise/sunset trigger.
+    pub solar_offset_minutes: i32,
     /// Target brightness (0..=100).
     pub brightness: u32,
+    /// Smooth fade duration in seconds (`0..=600`; `0` = instant).
+    pub transition_secs: u32,
     /// `None` applies to all displays; `Some(id)` applies to a specific display.
     pub monitor_id: Option<String>,
+}
+
+impl Default for TimeAdjustmentRule {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            enabled: false,
+            trigger: ScheduleTrigger::FixedTime,
+            time_hhmm: "08:00".to_string(),
+            solar_offset_minutes: 0,
+            brightness: 80,
+            transition_secs: 0,
+            monitor_id: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +266,11 @@ pub struct AppConfig {
     pub autostart: bool,
     pub sdr_replaces_primary: bool,
     pub gamma_fallback_enabled: bool,
+    pub safe_mode: bool,
+    pub ddc_retries: u32,
+    pub ddc_retry_delay_ms: u64,
+    pub custom_vcp_codes: Vec<CustomVcpCode>,
+    pub solar_location: SolarLocationConfig,
     pub osd: OsdConfig,
     pub idle_dimming: IdleDimmingConfig,
     pub monitors: HashMap<String, MonitorPreference>,
@@ -197,6 +291,11 @@ impl Default for AppConfig {
             autostart: false,
             sdr_replaces_primary: true,
             gamma_fallback_enabled: false,
+            safe_mode: false,
+            ddc_retries: 3,
+            ddc_retry_delay_ms: 45,
+            custom_vcp_codes: Vec::new(),
+            solar_location: SolarLocationConfig::default(),
             osd: OsdConfig::default(),
             idle_dimming: IdleDimmingConfig::default(),
             monitors: HashMap::new(),
@@ -204,15 +303,21 @@ impl Default for AppConfig {
                 TimeAdjustmentRule {
                     id: "default-day".to_string(),
                     enabled: false,
+                    trigger: ScheduleTrigger::FixedTime,
                     time_hhmm: "08:00".to_string(),
+                    solar_offset_minutes: 0,
                     brightness: 80,
+                    transition_secs: 0,
                     monitor_id: None,
                 },
                 TimeAdjustmentRule {
                     id: "default-night".to_string(),
                     enabled: false,
+                    trigger: ScheduleTrigger::FixedTime,
                     time_hhmm: "21:30".to_string(),
+                    solar_offset_minutes: 0,
                     brightness: 30,
+                    transition_secs: 0,
                     monitor_id: None,
                 },
             ],
@@ -241,8 +346,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_config_json_deserializes_with_m1_and_m2_defaults() {
-        let legacy = r#"{"theme":"dark","debounce_ms":80,"scroll_step":4}"#;
+    fn legacy_config_json_deserializes_with_m1_m2_and_m3_defaults() {
+        let legacy = r#"{
+            "theme":"dark",
+            "debounce_ms":80,
+            "scroll_step":4,
+            "monitors":{"m1":{"custom_name":"Desk","hidden":false,"order":0,"min_remap":10,"max_remap":90}},
+            "time_adjustments":[{"id":"r1","enabled":true,"time_hhmm":"21:00","brightness":25,"monitor_id":null}]
+        }"#;
         let cfg: AppConfig = serde_json::from_str(legacy).unwrap();
         assert_eq!(cfg.theme, ThemeMode::Dark);
         assert_eq!(cfg.debounce_ms, 80);
@@ -254,10 +365,22 @@ mod tests {
         assert!(!cfg.gamma_fallback_enabled);
         assert_eq!(cfg.tray_icon, TrayIconStyle::Default);
         assert_eq!(cfg.language, LanguageMode::System);
+        assert!(!cfg.safe_mode);
+        assert_eq!(cfg.ddc_retries, 3);
+        assert_eq!(cfg.ddc_retry_delay_ms, 45);
+        assert!(cfg.custom_vcp_codes.is_empty());
+        assert!((cfg.solar_location.latitude - 35.6762).abs() < 1e-4);
+        let pref = cfg.monitors.get("m1").unwrap();
+        assert!(pref.calibration_curve.is_empty());
+        assert_eq!(pref.sdr_replaces_primary, None);
+        assert_eq!(pref.gamma_fallback, None);
+        assert_eq!(cfg.time_adjustments[0].trigger, ScheduleTrigger::FixedTime);
+        assert_eq!(cfg.time_adjustments[0].solar_offset_minutes, 0);
+        assert_eq!(cfg.time_adjustments[0].transition_secs, 0);
     }
 
     #[test]
-    fn m2_enums_serialize_with_expected_names() {
+    fn m2_and_m3_enums_serialize_with_expected_names() {
         assert_eq!(
             serde_json::to_string(&LanguageMode::ZhCn).unwrap(),
             "\"zh-CN\""
@@ -273,6 +396,14 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&TrayIconStyle::AdaptiveSun).unwrap(),
             "\"adaptive_sun\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ScheduleTrigger::Sunrise).unwrap(),
+            "\"sunrise\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ScheduleTrigger::FixedTime).unwrap(),
+            "\"fixed_time\""
         );
     }
 }

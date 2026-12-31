@@ -224,6 +224,58 @@ pub fn init_logging() {
     }));
 }
 
+/// Reads the trailing `max_lines` lines from `path` (lossy UTF-8). Returns empty if missing.
+pub fn read_log_tail_from(path: &Path, max_lines: usize) -> std::io::Result<String> {
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(e) => return Err(e),
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    if max_lines == 0 {
+        return Ok(String::new());
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    Ok(lines[start..].join("\n"))
+}
+
+/// Reads the trailing `max_lines` lines from the active application log file.
+pub fn read_log_tail(max_lines: usize) -> std::io::Result<String> {
+    read_log_tail_from(&log_path(), max_lines)
+}
+
+/// Truncates `path` in place without unlinking an open handle (safe on Windows).
+pub fn clear_log_at(path: &Path) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom};
+
+    if path == log_path() {
+        if let Some(mutex) = GLOBAL_LOG_FILE.get() {
+            if let Ok(mut file) = mutex.lock() {
+                file.set_len(0)?;
+                file.seek(SeekFrom::Start(0))?;
+                file.flush()?;
+                return Ok(());
+            }
+        }
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)?;
+    drop(file);
+    Ok(())
+}
+
+/// Clears the active application log file safely in place.
+pub fn clear_log() -> std::io::Result<()> {
+    clear_log_at(&log_path())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,5 +341,17 @@ mod tests {
         assert!(content.contains("[DEBUG] [twinkle_core::ddc] ddc retry ok"));
         assert!(!content.contains("should be filtered"));
         assert!(content.contains("[WARN] [external_crate] external warning"));
+    }
+
+    #[test]
+    fn read_log_tail_and_clear_log_work_cleanly() {
+        let path = unique_temp_path("tail");
+        assert_eq!(read_log_tail_from(&path, 10).unwrap(), "");
+        fs::write(&path, "l1\nl2\nl3\nl4\nl5\n").unwrap();
+        assert_eq!(read_log_tail_from(&path, 3).unwrap(), "l3\nl4\nl5");
+        assert_eq!(read_log_tail_from(&path, 20).unwrap(), "l1\nl2\nl3\nl4\nl5");
+        clear_log_at(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "");
+        let _ = fs::remove_file(&path);
     }
 }

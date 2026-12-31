@@ -34,6 +34,9 @@ pub struct MonitorManager {
     queue: DebouncedVcpQueue,
     sdr_replaces_primary: Arc<AtomicBool>,
     gamma_fallback_enabled: Arc<AtomicBool>,
+    safe_mode: Arc<AtomicBool>,
+    sdr_overrides: Arc<RwLock<HashMap<String, bool>>>,
+    gamma_overrides: Arc<RwLock<HashMap<String, bool>>>,
     /// Independent brightness memory keyed by `(monitor_id, hdr_enabled)`.
     mode_levels: Arc<RwLock<HashMap<(String, bool), u32>>>,
 }
@@ -49,6 +52,9 @@ impl MonitorManager {
             queue,
             sdr_replaces_primary: Arc::new(AtomicBool::new(true)),
             gamma_fallback_enabled: Arc::new(AtomicBool::new(false)),
+            safe_mode: Arc::new(AtomicBool::new(false)),
+            sdr_overrides: Arc::new(RwLock::new(HashMap::new())),
+            gamma_overrides: Arc::new(RwLock::new(HashMap::new())),
             mode_levels: Arc::new(RwLock::new(HashMap::new())),
         }
     }
@@ -63,6 +69,36 @@ impl MonitorManager {
 
     pub fn set_gamma_fallback_enabled(&self, enabled: bool) {
         self.gamma_fallback_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn set_safe_mode(&self, enabled: bool) {
+        self.safe_mode.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn is_safe_mode(&self) -> bool {
+        self.safe_mode.load(Ordering::Relaxed)
+    }
+
+    pub fn set_ddc_timing(&self, retries: u32, delay_ms: u64) {
+        ddc::set_ddc_timing(retries, delay_ms);
+    }
+
+    pub fn set_monitor_overrides(&self, sdr: HashMap<String, bool>, gamma: HashMap<String, bool>) {
+        if let Ok(mut g) = self.sdr_overrides.write() {
+            *g = sdr;
+        }
+        if let Ok(mut g) = self.gamma_overrides.write() {
+            *g = gamma;
+        }
+    }
+
+    fn effective_sdr_primary(&self, monitor_id: &str) -> bool {
+        let global = self.sdr_replaces_primary.load(Ordering::Relaxed);
+        self.sdr_overrides
+            .read()
+            .ok()
+            .and_then(|map| map.get(monitor_id).copied())
+            .unwrap_or(global)
     }
 
     /// Re-enumerates CCD targets, WMI internal panels, and external DDC/SDR/Gamma displays.
@@ -101,7 +137,13 @@ impl MonitorManager {
         }
 
         let gamma_enabled = self.gamma_fallback_enabled.load(Ordering::Relaxed);
-        match ddc::enumerate_ddc_monitors(&targets, &wmi_instances, gamma_enabled) {
+        let safe_mode = self.safe_mode.load(Ordering::Relaxed);
+        let gamma_ov = self
+            .gamma_overrides
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        match ddc::enumerate_ddc_monitors(&targets, &wmi_instances, gamma_enabled, &gamma_ov, safe_mode) {
             Ok(mut ddc_list) => {
                 debug!("Found {} DDC/SDR/Gamma display(s)", ddc_list.len());
                 discovered.append(&mut ddc_list);
@@ -112,9 +154,9 @@ impl MonitorManager {
         }
 
         // Preserve independent SDR/HDR brightness readings across refreshes.
-        let sdr_primary = self.sdr_replaces_primary.load(Ordering::Relaxed);
         if let Ok(mut levels) = self.mode_levels.write() {
             for mon in &mut discovered {
+                let sdr_primary = self.effective_sdr_primary(&mon.id);
                 let effective = if mon.hdr_enabled && sdr_primary {
                     mon.sdr_brightness.unwrap_or(mon.brightness)
                 } else {
@@ -164,7 +206,7 @@ impl MonitorManager {
     /// (or when the display's primary backend is `SdrWhiteLevel`).
     pub fn set_brightness(&self, monitor_id: &str, brightness: u32) -> CoreResult<u32> {
         let clamped = brightness.min(100);
-        let sdr_primary = self.sdr_replaces_primary.load(Ordering::Relaxed);
+        let sdr_primary = self.effective_sdr_primary(monitor_id);
 
         let (cmd, hdr_mode) = {
             let mut guard = self.monitors.write().unwrap_or_else(|e| e.into_inner());
@@ -242,6 +284,7 @@ impl MonitorManager {
     /// Explicitly sets Windows SDR content white level (0..=100%) on an HDR display.
     pub fn set_sdr_brightness(&self, monitor_id: &str, pct: u32) -> CoreResult<u32> {
         let clamped = pct.min(100);
+        let sdr_primary = self.effective_sdr_primary(monitor_id);
         let cmd = {
             let mut guard = self.monitors.write().unwrap_or_else(|e| e.into_inner());
             let mon = guard
@@ -257,9 +300,7 @@ impl MonitorManager {
             }
 
             mon.sdr_brightness = Some(clamped);
-            if mon.backend == MonitorBackend::SdrWhiteLevel
-                || (mon.hdr_enabled && self.sdr_replaces_primary.load(Ordering::Relaxed))
-            {
+            if mon.backend == MonitorBackend::SdrWhiteLevel || (mon.hdr_enabled && sdr_primary) {
                 mon.brightness = clamped;
             }
             WriteCommand {
@@ -347,10 +388,21 @@ impl MonitorManager {
         updated
     }
 
-    /// Schedules a debounced VCP write (contrast, volume, input source, power mode).
+    /// Schedules a debounced VCP write (contrast, volume, input source, power mode, or custom).
     ///
     /// Scales `Contrast` / `Volume` against each display's hardware maximum and masks `InputSource`.
     pub fn set_vcp(&self, monitor_id: &str, code: VcpCode, value: u32) -> CoreResult<()> {
+        if self.is_safe_mode() && code != VcpCode::Brightness {
+            return Err(CoreError::DdcFailed {
+                op: "SafeMode",
+                monitor_id: monitor_id.to_string(),
+                detail: format!(
+                    "VCP 0x{:02X} write blocked while Safe Mode is enabled",
+                    code.as_byte()
+                ),
+            });
+        }
+
         let cmd = {
             let mut guard = self.monitors.write().unwrap_or_else(|e| e.into_inner());
             let mon = guard
@@ -399,6 +451,30 @@ impl MonitorManager {
 
         self.queue.enqueue(monitor_id.to_string(), cmd);
         Ok(())
+    }
+
+    /// Reads a raw VCP feature value from a display (blocked in Safe Mode except `0x10`).
+    pub fn get_vcp_raw(&self, monitor_id: &str, code: u8) -> CoreResult<VcpValue> {
+        if self.is_safe_mode() && code != VcpCode::Brightness.as_byte() {
+            return Err(CoreError::DdcFailed {
+                op: "SafeMode",
+                monitor_id: monitor_id.to_string(),
+                detail: format!("VCP 0x{code:02X} read blocked while Safe Mode is enabled"),
+            });
+        }
+        ddc::probe_vcp_raw(monitor_id, code)
+    }
+
+    /// Reads the raw MCCS capabilities string from a display (blocked in Safe Mode).
+    pub fn get_capabilities(&self, monitor_id: &str) -> CoreResult<String> {
+        if self.is_safe_mode() {
+            return Err(CoreError::DdcFailed {
+                op: "SafeMode",
+                monitor_id: monitor_id.to_string(),
+                detail: "MCCS capabilities read blocked while Safe Mode is enabled".into(),
+            });
+        }
+        ddc::get_capabilities_string(monitor_id)
     }
 
     pub fn shutdown(&self) {
@@ -535,5 +611,53 @@ mod tests {
         mgr.shutdown();
 
         assert_eq!(updated, vec![("vis".to_string(), 60)]);
+    }
+
+    #[test]
+    fn safe_mode_blocks_non_brightness_vcp_and_capabilities() {
+        let q = DebouncedVcpQueue::with_writer(25, Arc::new(|_, _| Ok(())));
+        let mgr = MonitorManager::with_queue(q);
+        mgr.seed_monitors(vec![mock_ddc("m1", false)]);
+        mgr.set_safe_mode(true);
+
+        assert!(mgr.set_vcp("m1", VcpCode::Contrast, 40).is_err());
+        assert!(mgr.set_vcp("m1", VcpCode::Custom(0xE1), 10).is_err());
+        assert!(mgr.get_vcp_raw("m1", 0x12).is_err());
+        assert!(mgr.get_capabilities("m1").is_err());
+        // Brightness VCP 0x10 remains allowed.
+        assert!(mgr.set_vcp("m1", VcpCode::Brightness, 70).is_ok());
+        mgr.shutdown();
+    }
+
+    #[test]
+    fn per_monitor_sdr_override_takes_precedence_over_global() {
+        let log = Arc::new(Mutex::new(Vec::<WriteTarget>::new()));
+        let log_c = Arc::clone(&log);
+        let q = DebouncedVcpQueue::with_writer(
+            25,
+            Arc::new(move |_id, cmd| {
+                log_c.lock().unwrap().push(cmd.target.clone());
+                Ok(())
+            }),
+        );
+        let mgr = MonitorManager::with_queue(q);
+        mgr.set_sdr_replaces_primary(true);
+        let mut sdr_ov = HashMap::new();
+        sdr_ov.insert("m1".to_string(), false);
+        mgr.set_monitor_overrides(sdr_ov, HashMap::new());
+        mgr.seed_monitors(vec![mock_ddc("m1", true)]);
+
+        mgr.set_brightness("m1", 42).unwrap();
+        thread::sleep(Duration::from_millis(80));
+        mgr.shutdown();
+
+        let captured = log.lock().unwrap();
+        assert_eq!(
+            captured.as_slice(),
+            &[WriteTarget::DdcCi {
+                code: VcpCode::Brightness,
+                raw_value: 42
+            }]
+        );
     }
 }
