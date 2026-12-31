@@ -3,12 +3,14 @@
 //! Uses `WmiMonitorBrightness` for reading current levels and
 //! `WmiMonitorBrightnessMethods::WmiSetBrightness` for applying changes.
 
+use crate::display_config::DisplayTargetMeta;
 use crate::error::{CoreError, CoreResult};
 use crate::monitor::MonitorInfo;
 
 #[cfg(windows)]
 mod imp {
     use super::*;
+    use crate::display_config::wmi_instance_matches_device_path;
     use crate::monitor::MonitorBackend;
     use serde::{de::IgnoredAny, Deserialize, Serialize};
     use tracing::debug;
@@ -50,7 +52,10 @@ mod imp {
         })
     }
 
-    pub fn enumerate_wmi_monitors() -> CoreResult<Vec<MonitorInfo>> {
+    pub fn enumerate_wmi_monitors(
+        targets: &[DisplayTargetMeta],
+        primary_gdi_name: Option<&str>,
+    ) -> CoreResult<Vec<MonitorInfo>> {
         let wmi_con = connect_wmi()?;
         let rows: Vec<WmiMonitorBrightness> = wmi_con
             .raw_query("SELECT InstanceName, CurrentBrightness, Active FROM WmiMonitorBrightness")
@@ -64,23 +69,52 @@ mod imp {
             if !row.active {
                 continue;
             }
+            let matched = targets
+                .iter()
+                .find(|t| wmi_instance_matches_device_path(&row.instance_name, &t.device_path));
+
+            let name = matched
+                .map(|t| t.friendly_name.trim())
+                .filter(|n| !n.is_empty())
+                .unwrap_or("Built-in Display")
+                .to_string();
+
+            let is_primary = match (matched, primary_gdi_name) {
+                (Some(t), Some(primary)) if !t.gdi_device_name.is_empty() => {
+                    t.gdi_device_name.eq_ignore_ascii_case(primary)
+                }
+                _ => true,
+            };
+
             let id = format!("wmi::{}", row.instance_name);
             debug!(
-                "Discovered WMI internal panel {} (brightness={})",
-                id, row.current_brightness
+                "Discovered WMI internal panel {} name='{}' primary={} brightness={}",
+                id, name, is_primary, row.current_brightness
             );
             monitors.push(MonitorInfo {
                 id,
-                name: "Built-in Display".to_string(),
+                name,
                 backend: MonitorBackend::Wmi,
                 brightness: u32::from(row.current_brightness).min(100),
                 min_brightness: 0,
                 max_brightness: 100,
                 contrast: None,
+                max_contrast: 100,
                 volume: None,
+                max_volume: 100,
                 input_source: None,
-                is_primary: true,
+                supported_inputs: Vec::new(),
+                is_primary,
                 controllable: true,
+                gdi_device_name: matched
+                    .map(|t| t.gdi_device_name.clone())
+                    .filter(|s| !s.is_empty()),
+                hdr_supported: matched.is_some_and(|t| t.hdr_supported),
+                hdr_enabled: matched.is_some_and(|t| t.hdr_enabled),
+                sdr_brightness: matched.and_then(|t| t.sdr_white_level_pct),
+                adapter_luid_low: matched.map(|t| t.adapter_luid_low),
+                adapter_luid_high: matched.map(|t| t.adapter_luid_high),
+                target_id: matched.map(|t| t.target_id),
             });
         }
 
@@ -123,7 +157,10 @@ mod imp {
 mod imp {
     use super::*;
 
-    pub fn enumerate_wmi_monitors() -> CoreResult<Vec<MonitorInfo>> {
+    pub fn enumerate_wmi_monitors(
+        _targets: &[DisplayTargetMeta],
+        _primary_gdi_name: Option<&str>,
+    ) -> CoreResult<Vec<MonitorInfo>> {
         Err(CoreError::UnsupportedPlatform)
     }
 

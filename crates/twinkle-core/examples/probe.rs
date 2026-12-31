@@ -8,7 +8,7 @@
 use std::env;
 use std::thread;
 use std::time::Duration;
-use twinkle_core::{ddc, MonitorBackend, MonitorCapabilities, MonitorManager};
+use twinkle_core::{ddc, display_config, MonitorBackend, MonitorCapabilities, MonitorManager};
 
 const PROBE_VCP_CODES: &[(u8, &str)] = &[
     (0x10, "Brightness"),
@@ -28,9 +28,30 @@ fn main() {
         .filter(|a| *a != "--verbose" && *a != "-v")
         .collect();
 
+    if verbose {
+        println!("=== DisplayConfig Targets (EDID / HDR / SDR) ===");
+        match display_config::enumerate_display_targets() {
+            Ok(targets) => {
+                for (i, t) in targets.iter().enumerate() {
+                    println!(
+                        "  [T{i}] name='{}' gdi={} internal={} hdr_supported={} hdr_enabled={} sdr_pct={:?} stable_id={}",
+                        t.friendly_name,
+                        t.gdi_device_name,
+                        t.is_internal,
+                        t.hdr_supported,
+                        t.hdr_enabled,
+                        t.sdr_white_level_pct,
+                        t.stable_id
+                    );
+                }
+            }
+            Err(e) => println!("  <unavailable: {e}>"),
+        }
+    }
+
     let manager = MonitorManager::new(50);
 
-    println!("Scanning Windows displays (WMI + DDC/CI)...");
+    println!("Scanning Windows displays (WMI + DDC/CI + HDR/SDR)...");
     let monitors = manager.refresh();
 
     if monitors.is_empty() {
@@ -40,8 +61,17 @@ fn main() {
 
     for (idx, m) in monitors.iter().enumerate() {
         println!(
-            "[{idx}] {} | backend={:?} | brightness={}% (min={}, max={}) | primary={} | id={}",
-            m.name, m.backend, m.brightness, m.min_brightness, m.max_brightness, m.is_primary, m.id
+            "[{idx}] {} | backend={:?} | brightness={}% (min={}, max={}) | hdr={}/{} | sdr={:?} | primary={} | id={}",
+            m.name,
+            m.backend,
+            m.brightness,
+            m.min_brightness,
+            m.max_brightness,
+            m.hdr_supported,
+            m.hdr_enabled,
+            m.sdr_brightness,
+            m.is_primary,
+            m.id
         );
         if m.contrast.is_some() || m.volume.is_some() || m.input_source.is_some() {
             println!(

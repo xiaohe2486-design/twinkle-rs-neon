@@ -1,17 +1,25 @@
 //! Safe RAII wrapper around Windows Dxva2 DDC/CI monitor APIs.
 //!
-//! All `PHYSICAL_MONITOR` handles acquired via `GetPhysicalMonitorsFromHMONITOR`
-//! are owned by [`PhysicalMonitorGroup`], which guarantees `DestroyPhysicalMonitors`
-//! is invoked in `Drop` even on early returns or panics.
+//! Features:
+//! - Owned `PHYSICAL_MONITOR` handles guaranteed to invoke `DestroyPhysicalMonitors` on drop.
+//! - Per-monitor handle caching to avoid re-enumerating all displays on every brightness write.
+//! - Automatic cache eviction + single re-acquire retry when a handle goes stale.
+//! - MCCS capabilities-aware probing (avoids pointless retries on unsupported VCP codes).
+//! - DisplayConfig stable IDs, WMI deduplication, HDR SDR white-level, and optional Gamma fallback.
 
+use crate::display_config::DisplayTargetMeta;
 use crate::error::{CoreError, CoreResult};
 use crate::monitor::{MonitorInfo, VcpCode, VcpValue};
 
 #[cfg(windows)]
 mod imp {
     use super::*;
-    use crate::monitor::MonitorBackend;
+    use crate::capabilities::MonitorCapabilities;
+    use crate::display_config::wmi_instance_matches_device_path;
+    use crate::monitor::{mask_input_source, normalize_vcp, MonitorBackend};
+    use std::collections::HashMap;
     use std::mem::size_of;
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::thread;
     use std::time::Duration;
     use tracing::{debug, warn};
@@ -31,6 +39,27 @@ mod imp {
     const MONITORINFOF_PRIMARY: u32 = 1;
     const DDC_RETRIES: usize = 3;
     const DDC_RETRY_DELAY_MS: u64 = 45;
+
+    /// Single owned `PHYSICAL_MONITOR` handle destroyed safely via `DestroyPhysicalMonitors`.
+    struct OwnedPhysicalMonitor(PHYSICAL_MONITOR);
+
+    // SAFETY: Win32 physical monitor handles are opaque kernel/driver handles guarded by a `Mutex`.
+    unsafe impl Send for OwnedPhysicalMonitor {}
+
+    impl OwnedPhysicalMonitor {
+        fn inner(&self) -> &PHYSICAL_MONITOR {
+            &self.0
+        }
+    }
+
+    impl Drop for OwnedPhysicalMonitor {
+        fn drop(&mut self) {
+            // SAFETY: Owned uniquely by this wrapper and destroyed exactly once.
+            if let Err(e) = unsafe { DestroyPhysicalMonitors(&[self.0]) } {
+                warn!("DestroyPhysicalMonitors failed: {e}");
+            }
+        }
+    }
 
     /// RAII guard for a slice of `PHYSICAL_MONITOR` handles obtained from an `HMONITOR`.
     pub struct PhysicalMonitorGroup {
@@ -70,8 +99,13 @@ mod imp {
             Ok(Self { monitors })
         }
 
-        pub fn as_slice(&self) -> &[PHYSICAL_MONITOR] {
-            &self.monitors
+        /// Transfers ownership of all handles into individual `OwnedPhysicalMonitor` guards.
+        /// Clears `self.monitors` so `Drop` on the group does not double-destroy handles.
+        fn into_owned_monitors(mut self) -> Vec<OwnedPhysicalMonitor> {
+            std::mem::take(&mut self.monitors)
+                .into_iter()
+                .map(OwnedPhysicalMonitor)
+                .collect()
         }
     }
 
@@ -79,11 +113,43 @@ mod imp {
         fn drop(&mut self) {
             if !self.monitors.is_empty() {
                 // SAFETY: `self.monitors` was populated by `GetPhysicalMonitorsFromHMONITOR`
-                // and has not been destroyed yet.
+                // and has not been transferred or destroyed yet.
                 if let Err(e) = unsafe { DestroyPhysicalMonitors(&self.monitors) } {
                     warn!("DestroyPhysicalMonitors failed: {e}");
                 }
             }
+        }
+    }
+
+    type HandleCache = HashMap<String, Arc<Mutex<OwnedPhysicalMonitor>>>;
+
+    fn handle_cache() -> &'static Mutex<HandleCache> {
+        static CACHE: OnceLock<Mutex<HandleCache>> = OnceLock::new();
+        CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    /// Drops all cached `PHYSICAL_MONITOR` handles (called before full re-enumeration).
+    pub fn invalidate_handle_cache() {
+        if let Ok(mut cache) = handle_cache().lock() {
+            cache.clear();
+        }
+    }
+
+    fn cache_insert(id: String, owned: OwnedPhysicalMonitor) -> Arc<Mutex<OwnedPhysicalMonitor>> {
+        let arc = Arc::new(Mutex::new(owned));
+        if let Ok(mut cache) = handle_cache().lock() {
+            cache.insert(id, Arc::clone(&arc));
+        }
+        arc
+    }
+
+    fn cache_get(id: &str) -> Option<Arc<Mutex<OwnedPhysicalMonitor>>> {
+        handle_cache().lock().ok()?.get(id).cloned()
+    }
+
+    fn cache_remove(id: &str) {
+        if let Ok(mut cache) = handle_cache().lock() {
+            cache.remove(id);
         }
     }
 
@@ -175,6 +241,15 @@ mod imp {
         Ok(displays)
     }
 
+    /// Returns the GDI device name (e.g. `\\.\DISPLAY1`) of the current primary display.
+    pub fn primary_gdi_device_name() -> Option<String> {
+        enumerate_raw_displays()
+            .ok()?
+            .into_iter()
+            .find(|d| d.is_primary)
+            .map(|d| d.device_name)
+    }
+
     fn read_vcp_with_retry(pm: &PHYSICAL_MONITOR, code: u8) -> Option<VcpValue> {
         let handle = pm.hPhysicalMonitor;
         for attempt in 0..DDC_RETRIES {
@@ -182,7 +257,7 @@ mod imp {
             let mut current: u32 = 0;
             let mut max: u32 = 0;
 
-            // SAFETY: `handle` is a valid handle owned by `PhysicalMonitorGroup`.
+            // SAFETY: `handle` is valid for the lifetime of the enclosing guard.
             let res = unsafe {
                 GetVCPFeatureAndVCPFeatureReply(
                     handle,
@@ -207,7 +282,7 @@ mod imp {
     fn write_vcp_with_retry(pm: &PHYSICAL_MONITOR, code: u8, value: u32) -> bool {
         let handle = pm.hPhysicalMonitor;
         for attempt in 0..DDC_RETRIES {
-            // SAFETY: `handle` is a valid handle owned by `PhysicalMonitorGroup`.
+            // SAFETY: `handle` is valid for the lifetime of the enclosing guard.
             let res = unsafe { SetVCPFeature(handle, code, value) };
             if res != 0 {
                 return true;
@@ -219,143 +294,16 @@ mod imp {
         false
     }
 
-    fn make_unique_id(base_hw_id: &str, device_name: &str, sub_index: usize) -> String {
-        if sub_index == 0 {
-            format!("ddc::{base_hw_id}::{device_name}")
-        } else {
-            format!("ddc::{base_hw_id}::{device_name}#{sub_index}")
-        }
-    }
-
-    /// Enumerates all external DDC/CI-capable displays and reads their initial VCP state.
-    pub fn enumerate_ddc_monitors() -> CoreResult<Vec<MonitorInfo>> {
-        let raw_displays = enumerate_raw_displays()?;
-        let mut results = Vec::new();
-
-        for raw in raw_displays {
-            let group = match PhysicalMonitorGroup::from_hmonitor(raw.hmonitor) {
-                Ok(g) => g,
-                Err(e) => {
-                    debug!(
-                        "Skipping HMONITOR for {} (no physical monitors): {}",
-                        raw.device_name, e
-                    );
-                    continue;
-                }
-            };
-
-            for (idx, pm) in group.as_slice().iter().enumerate() {
-                let id = make_unique_id(&raw.hardware_id, &raw.device_name, idx);
-                // Copy field from packed PHYSICAL_MONITOR struct before taking a slice reference.
-                let desc_buf = pm.szPhysicalMonitorDescription;
-                let dxva_desc = utf16_to_string(&desc_buf);
-                let name = if !dxva_desc.is_empty()
-                    && dxva_desc != "Generic PnP Monitor"
-                    && dxva_desc != "Generic Non-PnP Monitor"
-                {
-                    dxva_desc
-                } else {
-                    raw.friendly_name.clone()
-                };
-
-                // Probe brightness VCP 0x10; if unreadable, display likely doesn't support DDC/CI
-                // (or is an internal laptop panel handled by WMI).
-                let Some(brightness_vcp) =
-                    read_vcp_with_retry(pm, VcpCode::Brightness.as_byte())
-                else {
-                    debug!("Monitor {} does not respond to DDC/CI VCP 0x10", id);
-                    continue;
-                };
-
-                let max_b = brightness_vcp.max.max(1);
-                let norm_b = ((brightness_vcp.current.min(max_b) * 100) / max_b).min(100);
-
-                let contrast = read_vcp_with_retry(pm, VcpCode::Contrast.as_byte())
-                    .map(|v| (v.current * 100) / v.max.max(1));
-                let volume = read_vcp_with_retry(pm, VcpCode::Volume.as_byte())
-                    .map(|v| (v.current * 100) / v.max.max(1));
-                let input_source =
-                    read_vcp_with_retry(pm, VcpCode::InputSource.as_byte()).map(|v| v.current);
-
-                results.push(MonitorInfo {
-                    id,
-                    name,
-                    backend: MonitorBackend::DdcCi,
-                    brightness: norm_b,
-                    min_brightness: 0,
-                    max_brightness: max_b,
-                    contrast,
-                    volume,
-                    input_source,
-                    is_primary: raw.is_primary,
-                    controllable: true,
-                });
-            }
-        }
-
-        Ok(results)
-    }
-
-    /// Reads a VCP code from a specific DDC/CI monitor identified by `monitor_id`.
-    pub fn get_vcp_feature(monitor_id: &str, code: VcpCode) -> CoreResult<VcpValue> {
-        let raw_displays = enumerate_raw_displays()?;
-        for raw in raw_displays {
-            let Ok(group) = PhysicalMonitorGroup::from_hmonitor(raw.hmonitor) else {
-                continue;
-            };
-            for (idx, pm) in group.as_slice().iter().enumerate() {
-                if make_unique_id(&raw.hardware_id, &raw.device_name, idx) == monitor_id {
-                    return read_vcp_with_retry(pm, code.as_byte()).ok_or_else(|| {
-                        CoreError::DdcFailed {
-                            op: "GetVCPFeatureAndVCPFeatureReply",
-                            monitor_id: monitor_id.to_string(),
-                            detail: format!("VCP 0x{:02X} returned 0 after retries", code.as_byte()),
-                        }
-                    });
-                }
-            }
-        }
-        Err(CoreError::MonitorNotFound(monitor_id.to_string()))
-    }
-
-    /// Sets a VCP code on a specific DDC/CI monitor identified by `monitor_id`.
-    pub fn set_vcp_feature(monitor_id: &str, code: VcpCode, value: u32) -> CoreResult<()> {
-        let raw_displays = enumerate_raw_displays()?;
-        for raw in raw_displays {
-            let Ok(group) = PhysicalMonitorGroup::from_hmonitor(raw.hmonitor) else {
-                continue;
-            };
-            for (idx, pm) in group.as_slice().iter().enumerate() {
-                if make_unique_id(&raw.hardware_id, &raw.device_name, idx) == monitor_id {
-                    if write_vcp_with_retry(pm, code.as_byte(), value) {
-                        return Ok(());
-                    }
-                    return Err(CoreError::DdcFailed {
-                        op: "SetVCPFeature",
-                        monitor_id: monitor_id.to_string(),
-                        detail: format!(
-                            "VCP 0x{:02X} = {} failed after retries",
-                            code.as_byte(),
-                            value
-                        ),
-                    });
-                }
-            }
-        }
-        Err(CoreError::MonitorNotFound(monitor_id.to_string()))
-    }
-
     fn read_capabilities_with_retry(pm: &PHYSICAL_MONITOR) -> Option<String> {
         let handle = pm.hPhysicalMonitor;
         for attempt in 0..DDC_RETRIES {
             let mut len: u32 = 0;
-            // SAFETY: `handle` is a valid handle owned by `PhysicalMonitorGroup`.
+            // SAFETY: `handle` is valid for the lifetime of the enclosing guard.
             let len_ok = unsafe { GetCapabilitiesStringLength(handle, &mut len) };
             if len_ok != 0 && len > 0 {
                 let mut buf = vec![0u8; len as usize];
                 // SAFETY: `buf` has exact byte capacity reported by `GetCapabilitiesStringLength`.
-                let cap_ok =
-                    unsafe { CapabilitiesRequestAndCapabilitiesReply(handle, &mut buf) };
+                let cap_ok = unsafe { CapabilitiesRequestAndCapabilitiesReply(handle, &mut buf) };
                 if cap_ok != 0 {
                     let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
                     let s = String::from_utf8_lossy(&buf[..end]).trim().to_string();
@@ -372,26 +320,343 @@ mod imp {
         None
     }
 
-    /// Reads the raw MCCS capabilities string from a specific DDC/CI monitor.
-    pub fn get_capabilities_string(monitor_id: &str) -> CoreResult<String> {
+    fn make_stable_id(
+        target: Option<&DisplayTargetMeta>,
+        base_hw_id: &str,
+        device_name: &str,
+        sub_index: usize,
+    ) -> String {
+        let base = if let Some(t) = target {
+            t.stable_id.clone()
+        } else if !base_hw_id.is_empty() {
+            base_hw_id.to_ascii_lowercase()
+        } else {
+            device_name.to_ascii_lowercase()
+        };
+
+        if sub_index == 0 {
+            format!("ddc::{base}")
+        } else {
+            format!("ddc::{base}#{sub_index}")
+        }
+    }
+
+    fn find_target<'a>(
+        targets: &'a [DisplayTargetMeta],
+        gdi_device_name: &str,
+    ) -> Option<&'a DisplayTargetMeta> {
+        targets
+            .iter()
+            .find(|t| t.gdi_device_name.eq_ignore_ascii_case(gdi_device_name))
+    }
+
+    fn acquire_and_cache_handle(monitor_id: &str) -> CoreResult<Arc<Mutex<OwnedPhysicalMonitor>>> {
+        let targets = crate::display_config::enumerate_display_targets().unwrap_or_default();
         let raw_displays = enumerate_raw_displays()?;
+
         for raw in raw_displays {
+            let target = find_target(&targets, &raw.device_name);
             let Ok(group) = PhysicalMonitorGroup::from_hmonitor(raw.hmonitor) else {
                 continue;
             };
-            for (idx, pm) in group.as_slice().iter().enumerate() {
-                if make_unique_id(&raw.hardware_id, &raw.device_name, idx) == monitor_id {
-                    return read_capabilities_with_retry(pm).ok_or_else(|| {
-                        CoreError::DdcFailed {
-                            op: "CapabilitiesRequestAndCapabilitiesReply",
-                            monitor_id: monitor_id.to_string(),
-                            detail: "capabilities reply unavailable after retries".into(),
-                        }
-                    });
+            for (idx, owned) in group.into_owned_monitors().into_iter().enumerate() {
+                let candidate_id = make_stable_id(target, &raw.hardware_id, &raw.device_name, idx);
+                if candidate_id == monitor_id {
+                    return Ok(cache_insert(candidate_id, owned));
                 }
             }
         }
         Err(CoreError::MonitorNotFound(monitor_id.to_string()))
+    }
+
+    /// Enumerates external DDC/CI displays (plus HDR SDR-only and optional Gamma fallbacks),
+    /// deduplicating internal laptop panels already controlled via WMI.
+    pub fn enumerate_ddc_monitors(
+        targets: &[DisplayTargetMeta],
+        wmi_instances: &[String],
+        enable_gamma_fallback: bool,
+    ) -> CoreResult<Vec<MonitorInfo>> {
+        invalidate_handle_cache();
+        let raw_displays = enumerate_raw_displays()?;
+        let mut results = Vec::new();
+
+        for raw in raw_displays {
+            let target = find_target(targets, &raw.device_name);
+
+            // Skip internal laptop panel when WMI already owns it.
+            if let Some(t) = target {
+                if t.is_internal
+                    && wmi_instances
+                        .iter()
+                        .any(|w| wmi_instance_matches_device_path(w, &t.device_path))
+                {
+                    debug!(
+                        "Skipping DDC probe for internal WMI-owned panel {} ({})",
+                        t.friendly_name, raw.device_name
+                    );
+                    continue;
+                }
+            }
+
+            let group = match PhysicalMonitorGroup::from_hmonitor(raw.hmonitor) {
+                Ok(g) => g,
+                Err(e) => {
+                    debug!(
+                        "Skipping HMONITOR for {} (no physical monitors): {}",
+                        raw.device_name, e
+                    );
+                    if let Some(t) = target {
+                        if let Some(fb) = make_fallback_monitor(t, raw.is_primary, enable_gamma_fallback) {
+                            results.push(fb);
+                        }
+                    }
+                    continue;
+                }
+            };
+
+            let owned_list = group.into_owned_monitors();
+            for (idx, owned) in owned_list.into_iter().enumerate() {
+                let id = make_stable_id(target, &raw.hardware_id, &raw.device_name, idx);
+                let pm = owned.inner();
+
+                // Copy field from packed PHYSICAL_MONITOR struct before slicing.
+                let desc_buf = pm.szPhysicalMonitorDescription;
+                let dxva_desc = utf16_to_string(&desc_buf);
+                let name = target
+                    .map(|t| t.friendly_name.trim())
+                    .filter(|n| !n.is_empty())
+                    .map(ToString::to_string)
+                    .or_else(|| {
+                        if !dxva_desc.is_empty()
+                            && dxva_desc != "Generic PnP Monitor"
+                            && dxva_desc != "Generic Non-PnP Monitor"
+                        {
+                            Some(dxva_desc)
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or_else(|| raw.friendly_name.clone());
+
+                // Probe brightness VCP 0x10; if unavailable, fall back to HDR SDR or Gamma.
+                let Some(brightness_vcp) = read_vcp_with_retry(pm, VcpCode::Brightness.as_byte())
+                else {
+                    debug!("Monitor {} does not respond to DDC/CI VCP 0x10", id);
+                    if let Some(t) = target {
+                        if let Some(fb) =
+                            make_fallback_monitor(t, raw.is_primary, enable_gamma_fallback)
+                        {
+                            results.push(fb);
+                        }
+                    }
+                    continue;
+                };
+
+                // Best-effort MCCS capabilities parse to avoid pointless retries on unsupported VCPs.
+                let caps = read_capabilities_with_retry(pm)
+                    .map(|raw_caps| MonitorCapabilities::parse(&raw_caps));
+                let has_vcp_list = caps.as_ref().is_some_and(|c| !c.vcp_features.is_empty());
+
+                let should_probe = |code: u8| -> bool {
+                    if has_vcp_list {
+                        caps.as_ref().is_some_and(|c| c.supports_vcp(code))
+                    } else {
+                        true
+                    }
+                };
+
+                let max_b = brightness_vcp.max.max(1);
+                let norm_b = normalize_vcp(brightness_vcp.current, 0, max_b);
+
+                let (contrast, max_contrast) = if should_probe(VcpCode::Contrast.as_byte()) {
+                    read_vcp_with_retry(pm, VcpCode::Contrast.as_byte())
+                        .map(|v| {
+                            let m = v.max.max(1);
+                            (Some(normalize_vcp(v.current, 0, m)), m)
+                        })
+                        .unwrap_or((None, 100))
+                } else {
+                    (None, 100)
+                };
+
+                let (volume, max_volume) = if should_probe(VcpCode::Volume.as_byte()) {
+                    read_vcp_with_retry(pm, VcpCode::Volume.as_byte())
+                        .map(|v| {
+                            let m = v.max.max(1);
+                            (Some(normalize_vcp(v.current, 0, m)), m)
+                        })
+                        .unwrap_or((None, 100))
+                } else {
+                    (None, 100)
+                };
+
+                let input_source = if should_probe(VcpCode::InputSource.as_byte()) {
+                    read_vcp_with_retry(pm, VcpCode::InputSource.as_byte())
+                        .map(|v| mask_input_source(v.current))
+                } else {
+                    None
+                };
+
+                let supported_inputs = caps
+                    .as_ref()
+                    .map(MonitorCapabilities::input_sources)
+                    .unwrap_or_default();
+
+                cache_insert(id.clone(), owned);
+
+                results.push(MonitorInfo {
+                    id,
+                    name,
+                    backend: MonitorBackend::DdcCi,
+                    brightness: norm_b,
+                    min_brightness: 0,
+                    max_brightness: max_b,
+                    contrast,
+                    max_contrast,
+                    volume,
+                    max_volume,
+                    input_source,
+                    supported_inputs,
+                    is_primary: raw.is_primary,
+                    controllable: true,
+                    gdi_device_name: Some(raw.device_name.clone()),
+                    hdr_supported: target.is_some_and(|t| t.hdr_supported),
+                    hdr_enabled: target.is_some_and(|t| t.hdr_enabled),
+                    sdr_brightness: target.and_then(|t| t.sdr_white_level_pct),
+                    adapter_luid_low: target.map(|t| t.adapter_luid_low),
+                    adapter_luid_high: target.map(|t| t.adapter_luid_high),
+                    target_id: target.map(|t| t.target_id),
+                });
+            }
+        }
+
+        Ok(results)
+    }
+
+    fn make_fallback_monitor(
+        t: &DisplayTargetMeta,
+        is_primary: bool,
+        enable_gamma_fallback: bool,
+    ) -> Option<MonitorInfo> {
+        let name = if t.friendly_name.trim().is_empty() {
+            t.gdi_device_name.clone()
+        } else {
+            t.friendly_name.clone()
+        };
+
+        if t.hdr_enabled {
+            let sdr = t.sdr_white_level_pct.unwrap_or(50);
+            return Some(MonitorInfo {
+                id: format!("sdr::{}", t.stable_id),
+                name,
+                backend: MonitorBackend::SdrWhiteLevel,
+                brightness: sdr,
+                min_brightness: 0,
+                max_brightness: 100,
+                contrast: None,
+                max_contrast: 100,
+                volume: None,
+                max_volume: 100,
+                input_source: None,
+                supported_inputs: Vec::new(),
+                is_primary,
+                controllable: true,
+                gdi_device_name: (!t.gdi_device_name.is_empty()).then(|| t.gdi_device_name.clone()),
+                hdr_supported: t.hdr_supported,
+                hdr_enabled: true,
+                sdr_brightness: Some(sdr),
+                adapter_luid_low: Some(t.adapter_luid_low),
+                adapter_luid_high: Some(t.adapter_luid_high),
+                target_id: Some(t.target_id),
+            });
+        }
+
+        if enable_gamma_fallback && !t.gdi_device_name.is_empty() {
+            return Some(MonitorInfo {
+                id: format!("gamma::{}", t.stable_id),
+                name,
+                backend: MonitorBackend::Gamma,
+                brightness: 100,
+                min_brightness: 0,
+                max_brightness: 100,
+                contrast: None,
+                max_contrast: 100,
+                volume: None,
+                max_volume: 100,
+                input_source: None,
+                supported_inputs: Vec::new(),
+                is_primary,
+                controllable: true,
+                gdi_device_name: Some(t.gdi_device_name.clone()),
+                hdr_supported: t.hdr_supported,
+                hdr_enabled: false,
+                sdr_brightness: None,
+                adapter_luid_low: Some(t.adapter_luid_low),
+                adapter_luid_high: Some(t.adapter_luid_high),
+                target_id: Some(t.target_id),
+            });
+        }
+
+        None
+    }
+
+    fn with_monitor_handle<T>(
+        monitor_id: &str,
+        f: impl Fn(&PHYSICAL_MONITOR) -> Option<T>,
+    ) -> CoreResult<Option<T>> {
+        if let Some(arc) = cache_get(monitor_id) {
+            if let Ok(guard) = arc.lock() {
+                if let Some(val) = f(guard.inner()) {
+                    return Ok(Some(val));
+                }
+            }
+            debug!("Cached DDC handle stale for {monitor_id}; reacquiring");
+            cache_remove(monitor_id);
+        }
+
+        let arc = acquire_and_cache_handle(monitor_id)?;
+        let res = arc.lock().ok().and_then(|guard| f(guard.inner()));
+        Ok(res)
+    }
+
+    /// Reads a VCP code from a specific DDC/CI monitor identified by `monitor_id`.
+    pub fn get_vcp_feature(monitor_id: &str, code: VcpCode) -> CoreResult<VcpValue> {
+        let byte = code.as_byte();
+        with_monitor_handle(monitor_id, |pm| read_vcp_with_retry(pm, byte))?.ok_or_else(|| {
+            CoreError::DdcFailed {
+                op: "GetVCPFeatureAndVCPFeatureReply",
+                monitor_id: monitor_id.to_string(),
+                detail: format!("VCP 0x{byte:02X} returned 0 after retries"),
+            }
+        })
+    }
+
+    /// Sets a VCP code on a specific DDC/CI monitor using the cached handle (with 1x reacquire retry).
+    pub fn set_vcp_feature(monitor_id: &str, code: VcpCode, value: u32) -> CoreResult<()> {
+        let byte = code.as_byte();
+        let ok = with_monitor_handle(monitor_id, |pm| {
+            write_vcp_with_retry(pm, byte, value).then_some(())
+        })?;
+        if ok.is_some() {
+            Ok(())
+        } else {
+            Err(CoreError::DdcFailed {
+                op: "SetVCPFeature",
+                monitor_id: monitor_id.to_string(),
+                detail: format!("VCP 0x{byte:02X} = {value} failed after retries"),
+            })
+        }
+    }
+
+    /// Reads the raw MCCS capabilities string from a specific DDC/CI monitor.
+    pub fn get_capabilities_string(monitor_id: &str) -> CoreResult<String> {
+        with_monitor_handle(monitor_id, read_capabilities_with_retry)?.ok_or_else(|| {
+            CoreError::DdcFailed {
+                op: "CapabilitiesRequestAndCapabilitiesReply",
+                monitor_id: monitor_id.to_string(),
+                detail: "capabilities reply unavailable after retries".into(),
+            }
+        })
     }
 
     /// Reads a raw VCP feature value by numeric MCCS code.
@@ -404,7 +669,17 @@ mod imp {
 mod imp {
     use super::*;
 
-    pub fn enumerate_ddc_monitors() -> CoreResult<Vec<MonitorInfo>> {
+    pub fn invalidate_handle_cache() {}
+
+    pub fn primary_gdi_device_name() -> Option<String> {
+        None
+    }
+
+    pub fn enumerate_ddc_monitors(
+        _targets: &[DisplayTargetMeta],
+        _wmi_instances: &[String],
+        _enable_gamma_fallback: bool,
+    ) -> CoreResult<Vec<MonitorInfo>> {
         Err(CoreError::UnsupportedPlatform)
     }
 
@@ -426,6 +701,6 @@ mod imp {
 }
 
 pub use imp::{
-    enumerate_ddc_monitors, get_capabilities_string, get_vcp_feature, probe_vcp_raw,
-    set_vcp_feature,
+    enumerate_ddc_monitors, get_capabilities_string, get_vcp_feature, invalidate_handle_cache,
+    primary_gdi_device_name, probe_vcp_raw, set_vcp_feature,
 };
