@@ -1,0 +1,99 @@
+name: Publish Release from CI Artifact
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Workflow run ID containing twinkle-rs-windows-x64 artifact"
+        required: true
+        type: string
+      tag:
+        description: "Existing Git tag to publish Release for (e.g. v0.2.0-m1)"
+        required: true
+        type: string
+      title:
+        description: "Release title"
+        required: false
+        default: ""
+        type: string
+      prerelease:
+        description: "Mark release as prerelease"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    name: Package and publish GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows build artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p staging
+          gh run download "$RUN_ID" -R "$REPO" -n twinkle-rs-windows-x64 -D staging
+          ls -lh staging
+
+      - name: Package zip bundle and SHA-256 checksums
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          ZIP_NAME="twinkle-rs-${TAG}-win64.zip"
+          (
+            cd staging
+            sha256sum -- * > SHA256SUMS.txt
+            zip -9 "../${ZIP_NAME}" -- *
+          )
+          mv "${ZIP_NAME}" staging/
+          {
+            echo "## Twinkle RS \`${TAG}\` — Windows 11 x64"
+            echo ""
+            echo "Built natively on GitHub Actions (\`windows-2022\`, MSVC \`x86_64-pc-windows-msvc\`)."
+            echo ""
+            echo "- **Portable single executable (recommended)**: \`twinkle-rs.exe\`"
+            echo "- **Complete test zip bundle**: \`${ZIP_NAME}\`"
+            echo "- **Optional NSIS installer**: \`Twinkle RS_0.1.0_x64-setup.exe\`"
+            echo "- **Hardware probe CLI**: \`probe.exe\` (\`.\\probe.exe --verbose\`)"
+            echo ""
+            echo "Unsigned build: if Windows SmartScreen prompts, click **More info → Run anyway**."
+            echo ""
+            echo "### SHA-256 Checksums"
+            echo '```text'
+            cat staging/SHA256SUMS.txt
+            echo '```'
+          } > release-notes.md
+          cat release-notes.md
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TITLE: ${{ inputs.title }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$TITLE" ]; then
+            TITLE="Twinkle RS ${TAG} (Windows x64)"
+          fi
+          EXTRA_ARGS=()
+          if [ "$PRERELEASE" = "true" ]; then
+            EXTRA_ARGS+=(--prerelease)
+          fi
+          if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" staging/* --clobber -R "$REPO"
+          else
+            gh release create "$TAG" staging/* \
+              -R "$REPO" \
+              --title "$TITLE" \
+              --notes-file release-notes.md \
+              --verify-tag \
+              "${EXTRA_ARGS[@]}"
+          fi
+          gh release view "$TAG" -R "$REPO" --json url,tagName,assets
