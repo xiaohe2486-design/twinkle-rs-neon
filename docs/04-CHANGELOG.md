@@ -1,5 +1,15 @@
 # Changelog
 
+## `v0.2.0-m3` — 2026-12-31
+- Extended `crates/twinkle-config/` with `CurvePoint`, `ScheduleTrigger`, `SolarLocationConfig`, `CustomVcpCode`, Safe Mode & DDC timing settings, per-monitor SDR/Gamma overrides, and legacy JSON deserialization defaults.
+- Added multi-point monotonic calibration curve interpolation/inversion (`effective_curve`, `is_identity_curve`, `logical_to_hardware_curve`, `hardware_to_logical_curve`) to `remap.rs` with zero-bounce unification across `src-tauri/src/brightness.rs`.
+- Added pure-Rust NOAA solar sunrise/sunset calculator (`crates/twinkle-config/src/solar.rs`), upgraded `scheduler.rs` with solar triggers/offsets and `transition_secs`, and wired smooth fade transitions (`brightness::transition_logical`, cancelable via `fade_generation`).
+- Added safe in-place `clear_log()` (`set_len(0)` + `seek(0)` without unlinking open Windows log handles) and `read_log_tail()` in `logging.rs`.
+- Upgraded `crates/twinkle-core/` (`ddc.rs`, `lib.rs`) with atomic runtime DDC retry timing, per-monitor SDR/Gamma overrides, Safe Mode minimal probing (VCP `0x10` only, blocking non-brightness VCP & capabilities), and `get_vcp_raw` / `get_capabilities`.
+- Converted `open_settings_window` to `async fn` with Win11 Mica backdrop and full WebView2 destroy-on-close; added IPC commands for custom VCP read/write, capabilities, NOAA solar preview, Test OSD, diagnostics, log tail/clear, and open data folder; added `--safe-mode` CLI flag.
+- Implemented full 6-tab React Settings UI (`ui/src/components/SettingsPanel.tsx`, `CurveEditor.tsx`, `HotkeyRecorder.tsx`, custom VCP sliders in `MonitorSlider.tsx`, full `zh-CN` / `en-US` i18n, blur/Enter-commit monitor names allowing spaces, click-to-record hotkeys without per-keystroke saves).
+- **Verified**: UI `tsc` + `vite build` pass (1.30 s, 206.24 kB JS / 14.77 kB CSS); Linux Clippy 0 warnings; Linux unit tests **48/48** (`twinkle-config` 22/22, `twinkle-core` 26/26); Windows MSVC workspace Clippy (`--all-targets`) 0 warnings.
+
 ## `v0.2.0-m2` — 2026-12-31
 - Added `crates/twinkle-config/src/remap.rs`: pure bidirectional `logical_to_hardware` / `hardware_to_logical` & `normalize_bounds` helpers with unit tests; added `TrayIconStyle` (5 styles) and `LanguageMode` (`system`, `en-US`, `zh-CN`) to `AppConfig` with legacy deserialization compatibility.
 - Updated `crates/twinkle-config/src/autostart.rs` (`format_autostart_command`) to launch with `--minimized` (idempotently synced on startup when autostart is enabled).

@@ -35,9 +35,9 @@ Target: **Route C · Tier 2** (~98% functional & UX parity with MIT-licensed `xa
 - [x] Full `zh-CN` / `en-US` localization (auto-detect system locale, manual override)
 
 ### M3 — Full Settings Window, Calibration Curve & Schedules (`v0.2.0-m3`)
-- [ ] Convert `open_settings_window` to `async`, apply Win11 Mica, destroy WebView2 on close for minimal idle RAM
-- [ ] Full tabs: General & Appearance, Monitors (rename w/ spaces, reorder, hide, HDR-SDR replace slider, Gamma fallback), Calibration Curve editor, DDC/CI & Custom VCP codes, Time Adjustments & NOAA Sunrise/Sunset (with smooth fade), Hotkey Recorder & OSD settings, Diagnostics/Logs & Safe Mode
-- [ ] Fix Settings form UX bugs (name `.trim()` on blur, hotkey commit on save/record instead of per-keystroke)
+- [x] Convert `open_settings_window` to `async`, apply Win11 Mica, destroy WebView2 on close for minimal idle RAM
+- [x] Full tabs: General & Appearance, Monitors (rename w/ spaces, reorder, hide, HDR-SDR replace slider, Gamma fallback), Calibration Curve editor, DDC/CI & Custom VCP codes, Time Adjustments & NOAA Sunrise/Sunset (with smooth fade), Hotkey Recorder & OSD settings, Diagnostics/Logs & Safe Mode
+- [x] Fix Settings form UX bugs (name `.trim()` on blur, hotkey commit on save/record instead of per-keystroke)
 
 ### M4 — App Profiles, CLI Parity, Portable Mode & Polish (`v0.2.0-rc1`)
 - [ ] Per-app brightness profiles via on-demand `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` (zero hook overhead when empty)
@@ -47,24 +47,24 @@ Target: **Route C · Tier 2** (~98% functional & UX parity with MIT-licensed `xa
 
 ## Feature Parity Matrix (Twinkle Tray v1.17.x vs Twinkle RS)
 
-| Feature | Twinkle Tray | M2 Status | Target |
+| Feature | Twinkle Tray | M3 Status | Target |
 | :--- | :---: | :---: | :---: |
 | DDC/CI Brightness (`0x10`) | Yes | **Hardened** | M1 |
 | WMI Internal Laptop Panel | Yes | **Dedup + Primary Fix** | M1 |
 | EDID Model Name & Stable ID | Yes | **Done (`DisplayConfig`)** | M1 |
-| MCCS Capabilities Auto-Discovery | Yes | **Done (VCP Drawer UI)** | M2 |
+| MCCS Capabilities Auto-Discovery | Yes | **Done (VCP Drawer + Diag)** | M2/M3 |
 | Contrast / Volume / Input / Power VCP | Yes | **Done (2-click Off)** | M2 |
-| HDR SDR White-Level Slider | Yes | **Done (dual cache)** | M1 |
-| Optional Gamma Software Dimming | Yes | **Done (off by default)** | M1 |
+| HDR SDR White-Level Slider | Yes | **Done (per-mon override)** | M1/M3 |
+| Optional Gamma Software Dimming | Yes | **Done (per-mon override)** | M1/M3 |
 | Per-Monitor Isolated Queue & Write Dedup | Yes | **Done (unit tested)** | M1 |
 | Hot-Plug / Modern Standby Resume | Yes | **Done (top-level + S0ix)** | M1 |
 | Idle Dimming & Restore | Yes | **Done (500ms wake poll)** | M1 |
 | Taskbar Scroll Wheel (occlusion-safe) | Yes | **Done (on-demand hook)** | M1 |
-| Global Hotkeys & Focusless OSD | Yes | **Done (`NOACTIVATE` + FS silence)** | M1 |
-| Win11 Fluent Flyout + Accent + i18n | Yes | **Done (EN / `zh-CN` + 5 tray icons)** | M2 |
-| Multi-Point Calibration Curve | Yes | Remap only (zero-bounce) | M3 |
-| Time Adjustments & Sunrise/Sunset | Yes | Minute rules | M3 |
-| Custom VCP Codes & Safe Mode | Yes | Planned | M3 |
+| Global Hotkeys & Focusless OSD | Yes | **Done (Recorder + Test OSD)** | M1/M3 |
+| Win11 Fluent Flyout + Accent + i18n | Yes | **Done (EN / `zh-CN` + Mica)** | M2/M3 |
+| Multi-Point Calibration Curve | Yes | **Done (SVG + zero-bounce)** | M3 |
+| Time Adjustments & Sunrise/Sunset | Yes | **Done (NOAA + smooth fade)** | M3 |
+| Custom VCP Codes & Safe Mode | Yes | **Done (CRUD + Tester + `--safe-mode`)** | M3 |
 | Per-App Profiles & Tray Presets | Yes | Planned | M4 |
 | Single-Instance + CLI Control | Yes | **Single-instance ready** | M4 CLI |
 | Portable Mode | Yes | Planned | M4 |
