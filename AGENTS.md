@@ -43,10 +43,11 @@ npx --yes @tauri-apps/cli@2 build --runner cargo-xwin --target x86_64-pc-windows
 - [docs/02-DECISIONS.md](docs/02-DECISIONS.md) — ADRs (accepted & rejected crates/APIs).
 - [docs/03-PITFALLS.md](docs/03-PITFALLS.md) — Historical bugs & audited Windows 11 edge cases.
 - [docs/04-CHANGELOG.md](docs/04-CHANGELOG.md) — Version/milestone verification ledger.
+- [docs/05-TOKEN-LEDGER.md](docs/05-TOKEN-LEDGER.md) — Per-milestone token usage ledger (estimated vs actual).
 - `docs/handover/M*.md` — Per-milestone handover cards (latest first).
 
 ## Working Rules
 - Verify before claiming done: run UI `tsc`/`build`, Linux tests, and Windows MSVC `clippy` + release build.
-- Update `docs/00-ROADMAP.md`, `docs/04-CHANGELOG.md`, and add `docs/handover/M{n}.md` at milestone completion.
+- Update `docs/00-ROADMAP.md`, `docs/04-CHANGELOG.md`, `docs/05-TOKEN-LEDGER.md`, and add `docs/handover/M{n}.md` at milestone completion.
 - Commit logical changes cleanly and tag milestone completions (`v0.2.0-m{n}`).
 - Keep `AGENTS.md` under 120 lines; push deep details into `docs/`.
