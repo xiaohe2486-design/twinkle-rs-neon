@@ -7,6 +7,11 @@ const RUN_KEY_PATH: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 #[cfg(windows)]
 const APP_VALUE_NAME: &str = "TwinkleRS";
 
+/// Formats the HKCU Run command string with `--minimized` so login launches stay in the tray.
+pub fn format_autostart_command(exe_path: &std::path::Path) -> String {
+    format!("\"{}\" --minimized", exe_path.display())
+}
+
 #[cfg(windows)]
 pub fn set_autostart(enabled: bool) -> ConfigResult<()> {
     use crate::ConfigError;
@@ -45,7 +50,7 @@ pub fn set_autostart(enabled: bool) -> ConfigResult<()> {
 
     let result = if enabled {
         let exe_path = std::env::current_exe().map_err(ConfigError::Io)?;
-        let quoted = format!("\"{}\"", exe_path.display());
+        let quoted = format_autostart_command(&exe_path);
         let wide_val = to_wide(&quoted);
         let bytes = unsafe {
             std::slice::from_raw_parts(wide_val.as_ptr() as *const u8, wide_val.len() * 2)
@@ -89,4 +94,25 @@ pub fn set_autostart(enabled: bool) -> ConfigResult<()> {
 #[cfg(not(windows))]
 pub fn set_autostart(_enabled: bool) -> ConfigResult<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn formats_autostart_command_with_quotes_and_minimized_flag() {
+        let plain = Path::new("/opt/twinkle/twinkle-rs.exe");
+        assert_eq!(
+            format_autostart_command(plain),
+            "\"/opt/twinkle/twinkle-rs.exe\" --minimized"
+        );
+
+        let spaced = Path::new(r"C:\Program Files\Twinkle RS\twinkle-rs.exe");
+        assert_eq!(
+            format_autostart_command(spaced),
+            "\"C:\\Program Files\\Twinkle RS\\twinkle-rs.exe\" --minimized"
+        );
+    }
 }

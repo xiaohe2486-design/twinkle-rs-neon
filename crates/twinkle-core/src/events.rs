@@ -18,6 +18,8 @@ pub enum SystemEvent {
     /// User scrolled mouse wheel while hovering over an unobstructed Windows taskbar.
     /// Positive delta = scroll up (brighter), negative = scroll down (dimmer).
     TaskbarWheel { delta: i32 },
+    /// Windows theme, transparency, or accent colorization changed.
+    ThemeChanged,
 }
 
 /// Control handle for dynamically enabling/disabling the taskbar wheel hook.
@@ -127,11 +129,12 @@ pub fn spawn_system_event_listener(
         GetClassNameW, GetMessageW, RegisterClassW, SetWindowsHookExW, TranslateMessage,
         UnhookWindowsHookEx, WindowFromPoint, DEVICE_NOTIFY_WINDOW_HANDLE, GA_ROOT, HHOOK, MSG,
         MSLLHOOKSTRUCT, PBT_POWERSETTINGCHANGE, WH_MOUSE_LL, WINDOW_EX_STYLE, WM_DISPLAYCHANGE,
-        WM_MOUSEWHEEL, WM_POWERBROADCAST, WNDCLASSW, WS_OVERLAPPED,
+        WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_SETTINGCHANGE, WNDCLASSW, WS_OVERLAPPED,
     };
 
     const PBT_APMRESUMESUSPEND: usize = 0x0007;
     const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
+    const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
 
     struct GlobalHookCtx {
         tx: mpsc::Sender<SystemEvent>,
@@ -157,6 +160,24 @@ pub fn spawn_system_event_listener(
                 callback(event);
             }
         });
+
+    unsafe fn is_immersive_color_set(lparam: LPARAM) -> bool {
+        if lparam.0 == 0 {
+            return true;
+        }
+        let ptr = lparam.0 as *const u16;
+        let mut buf = [0u16; 64];
+        let mut len = 0usize;
+        while len < buf.len() {
+            let ch = *ptr.add(len);
+            if ch == 0 {
+                break;
+            }
+            buf[len] = ch;
+            len += 1;
+        }
+        String::from_utf16_lossy(&buf[..len]).eq_ignore_ascii_case("ImmersiveColorSet")
+    }
 
     fn is_point_over_unobstructed_taskbar(pt: POINT) -> bool {
         // SAFETY: Standard Win32 hit-testing APIs with stack-allocated UTF-16 buffer.
@@ -205,6 +226,16 @@ pub fn spawn_system_event_listener(
                     if let Some(ctx) = HOOK_CTX.get() {
                         let _ = ctx.tx.send(SystemEvent::PowerResume);
                     }
+                }
+            }
+            WM_SETTINGCHANGE if is_immersive_color_set(lparam) => {
+                if let Some(ctx) = HOOK_CTX.get() {
+                    let _ = ctx.tx.send(SystemEvent::ThemeChanged);
+                }
+            }
+            WM_DWMCOLORIZATIONCOLORCHANGED => {
+                if let Some(ctx) = HOOK_CTX.get() {
+                    let _ = ctx.tx.send(SystemEvent::ThemeChanged);
                 }
             }
             _ => {}

@@ -1,5 +1,6 @@
 pub mod autostart;
 pub mod logging;
+pub mod remap;
 pub mod scheduler;
 pub mod store;
 
@@ -26,6 +27,28 @@ pub enum ThemeMode {
     System,
     Dark,
     Light,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrayIconStyle {
+    #[default]
+    Default,
+    AdaptiveSun,
+    Contrast,
+    Moon,
+    Ring,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LanguageMode {
+    #[default]
+    #[serde(rename = "system")]
+    System,
+    #[serde(rename = "en-US")]
+    EnUs,
+    #[serde(rename = "zh-CN")]
+    ZhCn,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +168,8 @@ pub struct HotkeyBinding {
 #[serde(default)]
 pub struct AppConfig {
     pub theme: ThemeMode,
+    pub language: LanguageMode,
+    pub tray_icon: TrayIconStyle,
     pub link_all_displays: bool,
     pub debounce_ms: u64,
     pub scroll_step: u32,
@@ -163,6 +188,8 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             theme: ThemeMode::System,
+            language: LanguageMode::System,
+            tray_icon: TrayIconStyle::Default,
             link_all_displays: false,
             debounce_ms: 60,
             scroll_step: 5,
@@ -214,7 +241,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_config_json_deserializes_with_m1_defaults() {
+    fn legacy_config_json_deserializes_with_m1_and_m2_defaults() {
         let legacy = r#"{"theme":"dark","debounce_ms":80,"scroll_step":4}"#;
         let cfg: AppConfig = serde_json::from_str(legacy).unwrap();
         assert_eq!(cfg.theme, ThemeMode::Dark);
@@ -225,5 +252,27 @@ mod tests {
         assert_eq!(cfg.osd.position, OsdPosition::BottomCenter);
         assert!(cfg.sdr_replaces_primary);
         assert!(!cfg.gamma_fallback_enabled);
+        assert_eq!(cfg.tray_icon, TrayIconStyle::Default);
+        assert_eq!(cfg.language, LanguageMode::System);
+    }
+
+    #[test]
+    fn m2_enums_serialize_with_expected_names() {
+        assert_eq!(
+            serde_json::to_string(&LanguageMode::ZhCn).unwrap(),
+            "\"zh-CN\""
+        );
+        assert_eq!(
+            serde_json::to_string(&LanguageMode::EnUs).unwrap(),
+            "\"en-US\""
+        );
+        assert_eq!(
+            serde_json::to_string(&LanguageMode::System).unwrap(),
+            "\"system\""
+        );
+        assert_eq!(
+            serde_json::to_string(&TrayIconStyle::AdaptiveSun).unwrap(),
+            "\"adaptive_sun\""
+        );
     }
 }
