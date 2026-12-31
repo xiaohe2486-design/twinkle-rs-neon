@@ -52,4 +52,10 @@ export const api = {
     listen<SystemThemeInfo>("system-theme-updated", (e) => cb(e.payload)),
   onFlyoutShown: (cb: () => void): Promise<UnlistenFn> =>
     listen<void>("flyout-shown", () => cb()),
+  onTaskbarPosition: (
+    cb: (pos: "BOTTOM" | "TOP" | "LEFT" | "RIGHT") => void
+  ): Promise<UnlistenFn> =>
+    listen<"BOTTOM" | "TOP" | "LEFT" | "RIGHT">("taskbar-position", (e) =>
+      cb(e.payload)
+    ),
 };

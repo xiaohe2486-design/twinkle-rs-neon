@@ -3,6 +3,8 @@ name = "twinkle-rs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Lightweight display brightness & DDC/CI controller for Windows"
+authors = ["xiaohe2486-design"]
 
 [lib]
 name = "twinkle_rs_lib"
@@ -29,6 +31,7 @@ tauri-plugin-single-instance = "2"
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Globalization",
+    "Win32_Graphics_Dwm",
     "Win32_System_Console",
     "Win32_System_Registry",
     "Win32_UI_WindowsAndMessaging",

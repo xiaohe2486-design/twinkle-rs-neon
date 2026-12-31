@@ -74,6 +74,7 @@ impl TrayClickGate {
 
 /// Pure multi-monitor, taskbar-edge-aware positioning math using `work_area()` bounds.
 ///
+/// Docks flush against the work-area edge matching official Twinkle Tray `repositionPanel`.
 /// Preserves negative coordinates for monitors positioned left of or above the primary monitor.
 #[allow(clippy::too_many_arguments)]
 pub fn compute_flyout_position(
@@ -81,13 +82,11 @@ pub fn compute_flyout_position(
     mon_size: (u32, u32),
     work_pos: (i32, i32),
     work_size: (u32, u32),
-    scale: f64,
+    _scale: f64,
     win_w: i32,
     win_h: i32,
-    anchor: Option<(i32, i32)>,
-) -> (i32, i32) {
-    let margin = (12.0 * scale).round() as i32;
-
+    _anchor: Option<(i32, i32)>,
+) -> (i32, i32, &'static str) {
     let mon_left = mon_pos.0;
     let mon_top = mon_pos.1;
     let mon_right = mon_left + mon_size.0 as i32;
@@ -103,39 +102,26 @@ pub fn compute_flyout_position(
     let left_inset = work_left - mon_left;
     let right_inset = mon_right - work_right;
 
-    let min_x = work_left + margin;
-    let max_x = (work_right - win_w - margin).max(min_x);
-    let min_y = work_top + margin;
-    let max_y = (work_bottom - win_h - margin).max(min_y);
+    let min_x = work_left;
+    let max_x = (work_right - win_w).max(min_x);
+    let min_y = work_top;
+    let max_y = (work_bottom - win_h).max(min_y);
 
-    let horizontal_from_anchor = |default_x: i32| -> i32 {
-        match anchor {
-            Some((ax, _)) => (ax - win_w / 2).clamp(min_x, max_x),
-            None => default_x.clamp(min_x, max_x),
-        }
-    };
-
-    let (raw_x, raw_y) = if top_inset > 0 && top_inset >= bottom_inset && top_inset >= left_inset && top_inset >= right_inset {
-        // Top taskbar
-        (horizontal_from_anchor(work_right - win_w - margin), work_top + margin)
+    let (raw_x, raw_y, pos) = if top_inset > 0
+        && top_inset >= bottom_inset
+        && top_inset >= left_inset
+        && top_inset >= right_inset
+    {
+        (work_right - win_w, work_top, "TOP")
     } else if left_inset > 0 && left_inset >= right_inset && left_inset >= bottom_inset {
-        // Left taskbar
-        let y = anchor
-            .map(|(_, ay)| ay - win_h / 2)
-            .unwrap_or(work_bottom - win_h - margin);
-        (work_left + margin, y)
+        (work_left, work_bottom - win_h, "LEFT")
     } else if right_inset > 0 && right_inset >= bottom_inset {
-        // Right taskbar
-        let y = anchor
-            .map(|(_, ay)| ay - win_h / 2)
-            .unwrap_or(work_bottom - win_h - margin);
-        (work_right - win_w - margin, y)
+        (work_right - win_w, work_bottom - win_h, "RIGHT")
     } else {
-        // Bottom taskbar (standard) or auto-hide taskbar
-        (horizontal_from_anchor(work_right - win_w - margin), work_bottom - win_h - margin)
+        (work_right - win_w, work_bottom - win_h, "BOTTOM")
     };
 
-    (raw_x.clamp(min_x, max_x), raw_y.clamp(min_y, max_y))
+    (raw_x.clamp(min_x, max_x), raw_y.clamp(min_y, max_y), pos)
 }
 
 fn build_tray_menu(app: &AppHandle, locale: Locale) -> tauri::Result<Menu<tauri::Wry>> {
@@ -170,7 +156,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let (style, locale, taskbar_is_light) = {
         let state = app.state::<AppState>();
         let cfg = state.config.read().map(|c| c.clone()).unwrap_or_default();
-        let sys_theme = theme::resolve_system_theme(cfg.theme);
+        let sys_theme = theme::resolve_system_theme(cfg.theme, cfg.ui_style, cfg.use_acrylic);
         (
             cfg.tray_icon,
             i18n::resolve_locale(cfg.language),
@@ -352,14 +338,14 @@ pub fn position_flyout_for_anchor(
         Some((w, h)) => (w as i32, h as i32),
         None => {
             let s = win.outer_size().unwrap_or(PhysicalSize::new(
-                (360.0 * scale) as u32,
+                (356.0 * scale) as u32,
                 (260.0 * scale) as u32,
             ));
             (s.width as i32, s.height as i32)
         }
     };
 
-    let (x, y) = compute_flyout_position(
+    let (x, y, taskbar_pos) = compute_flyout_position(
         (mon_pos.x, mon_pos.y),
         (mon_size.width, mon_size.height),
         (work.position.x, work.position.y),
@@ -371,6 +357,7 @@ pub fn position_flyout_for_anchor(
     );
 
     let _ = win.set_position(PhysicalPosition::new(x, y));
+    let _ = win.emit("taskbar-position", taskbar_pos);
 }
 
 /// Shows, positions, focuses, and notifies the main flyout window.
@@ -423,49 +410,52 @@ mod tests {
     #[test]
     fn flyout_position_preserves_negative_coordinates_on_left_monitor() {
         // Secondary monitor at x=-1920..0, bottom taskbar of 48px.
-        let (x, y) = compute_flyout_position(
+        let (x, y, pos) = compute_flyout_position(
             (-1920, 0),
             (1920, 1080),
             (-1920, 0),
             (1920, 1032),
             1.0,
-            360,
+            356,
             260,
             Some((-120, 1060)),
         );
         assert!(x < 0);
-        assert_eq!(x, -300); // centered around -120
-        assert_eq!(y, 1032 - 260 - 12);
+        assert_eq!(x, -356);
+        assert_eq!(y, 1032 - 260);
+        assert_eq!(pos, "BOTTOM");
     }
 
     #[test]
     fn flyout_position_respects_top_and_left_taskbars() {
         // Top taskbar (work_y = 48)
-        let (tx, ty) = compute_flyout_position(
+        let (tx, ty, tpos) = compute_flyout_position(
             (0, 0),
             (1920, 1080),
             (0, 48),
             (1920, 1032),
             1.0,
-            360,
+            356,
             260,
             Some((1880, 24)),
         );
-        assert_eq!(tx, 1920 - 360 - 12);
-        assert_eq!(ty, 48 + 12);
+        assert_eq!(tx, 1920 - 356);
+        assert_eq!(ty, 48);
+        assert_eq!(tpos, "TOP");
 
         // Left taskbar (work_x = 64)
-        let (lx, ly) = compute_flyout_position(
+        let (lx, ly, lpos) = compute_flyout_position(
             (0, 0),
             (1920, 1080),
             (64, 0),
             (1856, 1080),
             1.0,
-            360,
+            356,
             260,
             Some((32, 950)),
         );
-        assert_eq!(lx, 64 + 12);
-        assert_eq!(ly, 1080 - 260 - 12);
+        assert_eq!(lx, 64);
+        assert_eq!(ly, 1080 - 260);
+        assert_eq!(lpos, "LEFT");
     }
 }

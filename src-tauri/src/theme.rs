@@ -1,25 +1,39 @@
-//! Windows 11 system theme, transparency, Accent color reading, and Acrylic/Mica tint sync.
+//! Windows 10/11 system theme, UI style, Accent palette derivation, DWM corner preference,
+//! and Acrylic/Mica backdrop sync matching official Twinkle Tray.
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
-use twinkle_config::ThemeMode;
+use twinkle_config::{ThemeMode, UiStyle};
 
 use crate::i18n;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SystemThemeInfo {
     pub effective_theme: String,
+    pub effective_ui_style: String,
+    pub os_is_win11: bool,
     pub system_is_light: bool,
     pub taskbar_is_light: bool,
     pub transparency_enabled: bool,
+    pub use_acrylic: bool,
+    pub colored_taskbar: bool,
     pub accent: String,
     pub accent_hover: String,
     pub accent_rgb: String,
     pub accent_fg: String,
+    pub accent_light: String,
+    pub accent_medium: String,
+    pub accent_dark: String,
+    pub accent_light1: String,
+    pub accent_light2: String,
+    pub accent_light3: String,
+    pub accent_dark1: String,
+    pub accent_dark2: String,
+    pub accent_dark3: String,
     pub system_locale: String,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Rgb {
     r: u8,
     g: u8,
@@ -61,73 +75,106 @@ impl Rgb {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AccentPalette {
+    base: Rgb,
+    hover: Rgb,
+    light: Rgb,
+    medium: Rgb,
+    dark: Rgb,
+    light1: Rgb,
+    light2: Rgb,
+    light3: Rgb,
+    dark1: Rgb,
+    dark2: Rgb,
+    dark3: Rgb,
+}
+
+/// Resolves the effective UI style (`"win10"` or `"win11"`).
+pub fn resolve_ui_style(style: UiStyle, os_is_win11: bool) -> &'static str {
+    match style {
+        UiStyle::System => {
+            if os_is_win11 {
+                "win11"
+            } else {
+                "win10"
+            }
+        }
+        UiStyle::Win10 => "win10",
+        UiStyle::Win11 => "win11",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_theme_info(
     mode: ThemeMode,
+    ui_style: UiStyle,
+    os_is_win11: bool,
     system_is_light: bool,
     taskbar_is_light: bool,
     transparency_enabled: bool,
-    accent: Rgb,
-    accent_hover: Rgb,
+    use_acrylic: bool,
+    colored_taskbar: bool,
+    palette: AccentPalette,
 ) -> SystemThemeInfo {
     let effective_is_light = match mode {
         ThemeMode::System => system_is_light,
         ThemeMode::Light => true,
         ThemeMode::Dark => false,
     };
+    let effective_ui_style = resolve_ui_style(ui_style, os_is_win11);
     SystemThemeInfo {
         effective_theme: if effective_is_light {
             "light".to_string()
         } else {
             "dark".to_string()
         },
+        effective_ui_style: effective_ui_style.to_string(),
+        os_is_win11,
         system_is_light,
         taskbar_is_light,
         transparency_enabled,
-        accent: accent.to_hex(),
-        accent_hover: accent_hover.to_hex(),
-        accent_rgb: accent.to_csv(),
-        accent_fg: accent.fg_for_contrast().to_string(),
+        use_acrylic,
+        colored_taskbar,
+        accent: palette.base.to_hex(),
+        accent_hover: palette.hover.to_hex(),
+        accent_rgb: palette.base.to_csv(),
+        accent_fg: palette.base.fg_for_contrast().to_string(),
+        accent_light: palette.light.to_hex(),
+        accent_medium: palette.medium.to_hex(),
+        accent_dark: palette.dark.to_hex(),
+        accent_light1: palette.light1.to_hex(),
+        accent_light2: palette.light2.to_hex(),
+        accent_light3: palette.light3.to_hex(),
+        accent_dark1: palette.dark1.to_hex(),
+        accent_dark2: palette.dark2.to_hex(),
+        accent_dark3: palette.dark3.to_hex(),
         system_locale: i18n::as_tag(i18n::detect_system_locale()).to_string(),
     }
 }
 
-fn default_accent_pair(effective_is_light: bool) -> (Rgb, Rgb) {
-    if effective_is_light {
-        (
-            Rgb {
-                r: 0x00,
-                g: 0x67,
-                b: 0xc0,
-            },
-            Rgb {
-                r: 0x00,
-                g: 0x5a,
-                b: 0x9e,
-            },
-        )
-    } else {
-        (
-            Rgb {
-                r: 0x60,
-                g: 0xcd,
-                b: 0xff,
-            },
-            Rgb {
-                r: 0x7a,
-                g: 0xd6,
-                b: 0xff,
-            },
-        )
+fn default_base_accent() -> Rgb {
+    Rgb {
+        r: 0x00,
+        g: 0x78,
+        b: 0xd4,
     }
 }
 
-fn derive_accent_pair(
+fn derive_accent_palette(
     effective_is_light: bool,
-    palette: Option<&[u8]>,
+    raw_palette: Option<&[u8]>,
     base_color: Option<Rgb>,
-) -> (Rgb, Rgb) {
-    if let Some(bytes) = palette {
-        if bytes.len() >= 32 {
+) -> AccentPalette {
+    let white = Rgb {
+        r: 255,
+        g: 255,
+        b: 255,
+    };
+    let black = Rgb { r: 0, g: 0, b: 0 };
+
+    if let Some(bytes) = raw_palette {
+        if bytes.len() >= 28 {
             let entry = |idx: usize| -> Rgb {
                 let off = idx * 4;
                 Rgb {
@@ -136,40 +183,69 @@ fn derive_accent_pair(
                     b: bytes[off + 2],
                 }
             };
-            // Explorer AccentPalette stores 8 RGBA slots: 0=Light3, 1=Light2, 4=Dark1, 5=Dark2.
-            return if effective_is_light {
-                (entry(4), entry(5))
-            } else {
-                (entry(1), entry(0))
+            // Explorer AccentPalette stores 8 RGBA slots:
+            // 0=Light3, 1=Light2, 2=Light1, 3=Base, 4=Dark1, 5=Dark2, 6=Dark3.
+            let light3 = entry(0);
+            let light2 = entry(1);
+            let light1 = entry(2);
+            let base_slot = entry(3);
+            let dark1 = entry(4);
+            let dark2 = entry(5);
+            let dark3 = entry(6);
+            let base = base_color.unwrap_or(base_slot);
+            let hover = if effective_is_light { dark2 } else { light3 };
+            return AccentPalette {
+                base: if effective_is_light { dark1 } else { base },
+                hover,
+                light: light2,
+                medium: base_slot,
+                dark: dark2,
+                light1,
+                light2,
+                light3,
+                dark1,
+                dark2,
+                dark3,
             };
         }
     }
 
-    if let Some(base) = base_color {
-        let white = Rgb {
-            r: 255,
-            g: 255,
-            b: 255,
-        };
-        let black = Rgb { r: 0, g: 0, b: 0 };
-        return if effective_is_light {
-            (base.mix(black, 0.12), base.mix(black, 0.24))
-        } else {
-            (base.mix(white, 0.36), base.mix(white, 0.48))
-        };
-    }
+    let seed = base_color.unwrap_or_else(default_base_accent);
+    let light1 = seed.mix(white, 0.22);
+    let light2 = seed.mix(white, 0.42);
+    let light3 = seed.mix(white, 0.56);
+    let dark1 = seed.mix(black, 0.14);
+    let dark2 = seed.mix(black, 0.28);
+    let dark3 = seed.mix(black, 0.44);
+    let base = if effective_is_light { dark1 } else { seed };
+    let hover = if effective_is_light { dark2 } else { light3 };
 
-    default_accent_pair(effective_is_light)
+    AccentPalette {
+        base,
+        hover,
+        light: light2,
+        medium: seed,
+        dark: dark2,
+        light1,
+        light2,
+        light3,
+        dark1,
+        dark2,
+        dark3,
+    }
 }
 
 #[cfg(windows)]
-fn read_hkcu_dword(subkey: &str, value_name: &str) -> Option<u32> {
+fn read_reg_dword(
+    root: windows::Win32::System::Registry::HKEY,
+    subkey: &str,
+    value_name: &str,
+) -> Option<u32> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
     use windows::Win32::System::Registry::{
-        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD,
-        REG_VALUE_TYPE,
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, KEY_READ, REG_DWORD, REG_VALUE_TYPE,
     };
 
     let key_w: Vec<u16> = OsStr::new(subkey).encode_wide().chain(Some(0)).collect();
@@ -180,15 +256,8 @@ fn read_hkcu_dword(subkey: &str, value_name: &str) -> Option<u32> {
     let mut hkey = HKEY::default();
 
     // SAFETY: Null-terminated UTF-16 strings and valid output pointers.
-    let opened = unsafe {
-        RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(key_w.as_ptr()),
-            0,
-            KEY_READ,
-            &mut hkey,
-        )
-    };
+    let opened =
+        unsafe { RegOpenKeyExW(root, PCWSTR(key_w.as_ptr()), 0, KEY_READ, &mut hkey) };
     if opened.is_err() {
         return None;
     }
@@ -213,6 +282,60 @@ fn read_hkcu_dword(subkey: &str, value_name: &str) -> Option<u32> {
     if status.is_ok() && value_type == REG_DWORD && data_len as usize >= std::mem::size_of::<u32>()
     {
         Some(data)
+    } else {
+        None
+    }
+}
+
+#[cfg(windows)]
+fn read_reg_string(
+    root: windows::Win32::System::Registry::HKEY,
+    subkey: &str,
+    value_name: &str,
+) -> Option<String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, KEY_READ, REG_SZ, REG_VALUE_TYPE,
+    };
+
+    let key_w: Vec<u16> = OsStr::new(subkey).encode_wide().chain(Some(0)).collect();
+    let val_w: Vec<u16> = OsStr::new(value_name)
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let mut hkey = HKEY::default();
+
+    // SAFETY: Null-terminated UTF-16 strings and valid output pointers.
+    let opened =
+        unsafe { RegOpenKeyExW(root, PCWSTR(key_w.as_ptr()), 0, KEY_READ, &mut hkey) };
+    if opened.is_err() {
+        return None;
+    }
+
+    let mut value_type = REG_VALUE_TYPE::default();
+    let mut buf = vec![0u16; 64];
+    let mut data_len = (buf.len() * std::mem::size_of::<u16>()) as u32;
+    let status = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(val_w.as_ptr()),
+            None,
+            Some(&mut value_type),
+            Some(buf.as_mut_ptr().cast::<u8>()),
+            Some(&mut data_len),
+        )
+    };
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+
+    if status.is_ok() && value_type == REG_SZ {
+        let u16_len = (data_len as usize) / std::mem::size_of::<u16>();
+        let slice = &buf[..u16_len.min(buf.len())];
+        let trimmed = slice.iter().copied().take_while(|&c| c != 0).collect::<Vec<_>>();
+        Some(String::from_utf16_lossy(&trimmed))
     } else {
         None
     }
@@ -283,20 +406,46 @@ fn abgr_to_rgb(abgr: u32) -> Rgb {
     }
 }
 
-/// Resolves the effective app theme, taskbar light/dark flag, transparency preference, and Accent palette.
-pub fn resolve_system_theme(mode: ThemeMode) -> SystemThemeInfo {
+#[cfg(windows)]
+pub fn detect_os_is_win11() -> bool {
+    use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+
+    const NT_CV: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    read_reg_string(HKEY_LOCAL_MACHINE, NT_CV, "CurrentBuildNumber")
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .is_some_and(|build| build >= 22000)
+}
+
+#[cfg(not(windows))]
+pub fn detect_os_is_win11() -> bool {
+    false
+}
+
+/// Resolves the effective app theme, UI style, taskbar flags, transparency, and Accent palette.
+pub fn resolve_system_theme(
+    mode: ThemeMode,
+    ui_style: UiStyle,
+    use_acrylic: bool,
+) -> SystemThemeInfo {
+    let os_is_win11 = detect_os_is_win11();
     #[cfg(windows)]
     {
+        use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+
         const PERSONALIZE: &str =
             r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
         const DWM_KEY: &str = r"Software\Microsoft\Windows\DWM";
         const ACCENT_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent";
 
-        let apps_use_light = read_hkcu_dword(PERSONALIZE, "AppsUseLightTheme").unwrap_or(0) != 0;
+        let apps_use_light =
+            read_reg_dword(HKEY_CURRENT_USER, PERSONALIZE, "AppsUseLightTheme").unwrap_or(0) != 0;
         let system_uses_light =
-            read_hkcu_dword(PERSONALIZE, "SystemUsesLightTheme").unwrap_or(0) != 0;
+            read_reg_dword(HKEY_CURRENT_USER, PERSONALIZE, "SystemUsesLightTheme").unwrap_or(0)
+                != 0;
         let transparency_enabled =
-            read_hkcu_dword(PERSONALIZE, "EnableTransparency").unwrap_or(1) != 0;
+            read_reg_dword(HKEY_CURRENT_USER, PERSONALIZE, "EnableTransparency").unwrap_or(1) != 0;
+        let colored_taskbar =
+            read_reg_dword(HKEY_CURRENT_USER, PERSONALIZE, "ColorPrevalence").unwrap_or(0) != 0;
 
         let effective_is_light = match mode {
             ThemeMode::System => apps_use_light,
@@ -304,37 +453,50 @@ pub fn resolve_system_theme(mode: ThemeMode) -> SystemThemeInfo {
             ThemeMode::Dark => false,
         };
 
-        let palette = read_hkcu_binary(ACCENT_KEY, "AccentPalette");
-        let base_abgr = read_hkcu_dword(DWM_KEY, "AccentColor")
-            .or_else(|| read_hkcu_dword(ACCENT_KEY, "AccentColorMenu"));
-        let base_rgb = base_abgr.map(abgr_to_rgb).or(Some(Rgb {
-            r: 0x00,
-            g: 0x78,
-            b: 0xd4,
-        }));
-        let (accent, accent_hover) =
-            derive_accent_pair(effective_is_light, palette.as_deref(), base_rgb);
+        let raw_palette = read_hkcu_binary(ACCENT_KEY, "AccentPalette");
+        let base_abgr = read_reg_dword(HKEY_CURRENT_USER, DWM_KEY, "AccentColor")
+            .or_else(|| read_reg_dword(HKEY_CURRENT_USER, ACCENT_KEY, "AccentColorMenu"));
+        let base_rgb = base_abgr.map(abgr_to_rgb);
+        let palette = derive_accent_palette(effective_is_light, raw_palette.as_deref(), base_rgb);
 
         build_theme_info(
             mode,
+            ui_style,
+            os_is_win11,
             apps_use_light,
             system_uses_light,
             transparency_enabled,
-            accent,
-            accent_hover,
+            use_acrylic,
+            colored_taskbar,
+            palette,
         )
     }
     #[cfg(not(windows))]
     {
         let effective_is_light = matches!(mode, ThemeMode::Light);
-        let (accent, accent_hover) = derive_accent_pair(effective_is_light, None, None);
-        build_theme_info(mode, false, false, true, accent, accent_hover)
+        let palette = derive_accent_palette(effective_is_light, None, None);
+        build_theme_info(
+            mode,
+            ui_style,
+            os_is_win11,
+            false,
+            false,
+            true,
+            use_acrylic,
+            false,
+            palette,
+        )
     }
 }
 
-/// Applies native window theme + Acrylic/Mica tint across existing windows and emits `system-theme-updated`.
-pub fn apply_window_theme(app: &AppHandle, mode: ThemeMode) -> SystemThemeInfo {
-    let info = resolve_system_theme(mode);
+/// Applies native window theme, DWM corner preference, and Acrylic/Mica backdrop across windows.
+pub fn apply_window_theme(
+    app: &AppHandle,
+    mode: ThemeMode,
+    ui_style: UiStyle,
+    use_acrylic: bool,
+) -> SystemThemeInfo {
+    let info = resolve_system_theme(mode, ui_style, use_acrylic);
     let info_main = info.clone();
     let app_main = app.clone();
 
@@ -359,39 +521,71 @@ pub fn apply_window_theme(app: &AppHandle, mode: ThemeMode) -> SystemThemeInfo {
 }
 
 #[cfg(windows)]
+pub fn apply_dwm_corner_preference(win: &tauri::WebviewWindow, round: bool) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWM_WINDOW_CORNER_PREFERENCE,
+    };
+
+    let Ok(raw_hwnd) = win.hwnd() else {
+        return;
+    };
+    let pref: DWM_WINDOW_CORNER_PREFERENCE = if round {
+        DWMWCP_ROUND
+    } else {
+        DWMWCP_DONOTROUND
+    };
+    // SAFETY: `win.hwnd()` returns a valid HWND owned by this window; `pref` is a valid enum value.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            HWND(raw_hwnd.0),
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&pref as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+        );
+    }
+}
+
+#[cfg(windows)]
 fn apply_windows_backdrop(win: &tauri::WebviewWindow, label: &str, info: &SystemThemeInfo) {
     use tauri::window::{Color, Effect, EffectsBuilder};
 
     let is_light = info.effective_theme == "light";
+    let is_win11_style = info.effective_ui_style == "win11";
+
     match label {
         "main" => {
-            let tint = if is_light {
-                Color(
-                    243,
-                    243,
-                    243,
-                    if info.transparency_enabled { 216 } else { 250 },
-                )
+            // Keep main HWND unrounded so Win10 has crisp 90° edges and Win11 draws its
+            // exact 8px CSS border-radius + drop-shadow inside the transparent 12px frame.
+            apply_dwm_corner_preference(win, false);
+            if !is_win11_style && info.transparency_enabled && info.use_acrylic {
+                let tint = if is_light {
+                    Color(228, 228, 228, 214)
+                } else {
+                    Color(31, 31, 31, 204)
+                };
+                let acrylic = EffectsBuilder::new()
+                    .effect(Effect::Acrylic)
+                    .color(tint)
+                    .build();
+                let _ = win.set_effects(acrylic);
             } else {
-                Color(
-                    28,
-                    28,
-                    28,
-                    if info.transparency_enabled { 202 } else { 250 },
-                )
-            };
-            let acrylic = EffectsBuilder::new()
-                .effect(Effect::Acrylic)
-                .color(tint)
-                .build();
-            if win.set_effects(acrylic).is_err() {
-                let mica = EffectsBuilder::new().effect(Effect::Mica).build();
-                let _ = win.set_effects(mica);
+                let _ = win.set_effects(None);
             }
         }
         "settings" => {
-            let mica = EffectsBuilder::new().effect(Effect::Mica).build();
-            let _ = win.set_effects(mica);
+            apply_dwm_corner_preference(win, is_win11_style);
+            if is_win11_style && info.transparency_enabled && info.use_acrylic && info.os_is_win11 {
+                let mica = EffectsBuilder::new().effect(Effect::Mica).build();
+                let _ = win.set_effects(mica);
+            } else {
+                let _ = win.set_effects(None);
+            }
+        }
+        "osd" => {
+            apply_dwm_corner_preference(win, false);
+            let _ = win.set_effects(None);
         }
         _ => {}
     }
@@ -424,23 +618,35 @@ mod tests {
     }
 
     #[test]
-    fn derive_accent_pair_uses_palette_indices_for_dark_and_light() {
-        let mut palette = [0u8; 32];
-        // slot 0 (Light3 / dark hover)
-        palette[0..3].copy_from_slice(&[0xaa, 0xbb, 0xcc]);
-        // slot 1 (Light2 / dark accent)
-        palette[4..7].copy_from_slice(&[0x77, 0x88, 0x99]);
-        // slot 4 (Dark1 / light accent)
-        palette[16..19].copy_from_slice(&[0x11, 0x22, 0x33]);
-        // slot 5 (Dark2 / light hover)
-        palette[20..23].copy_from_slice(&[0x01, 0x02, 0x03]);
+    fn resolve_ui_style_matches_override_and_os() {
+        assert_eq!(resolve_ui_style(UiStyle::Win10, true), "win10");
+        assert_eq!(resolve_ui_style(UiStyle::Win11, false), "win11");
+        assert_eq!(resolve_ui_style(UiStyle::System, true), "win11");
+        assert_eq!(resolve_ui_style(UiStyle::System, false), "win10");
+    }
 
-        let (da, dh) = derive_accent_pair(false, Some(&palette), None);
-        assert_eq!(da.to_hex(), "#778899");
-        assert_eq!(dh.to_hex(), "#aabbcc");
+    #[test]
+    fn derive_accent_palette_extracts_explorer_slots() {
+        let mut raw = [0u8; 32];
+        raw[0..3].copy_from_slice(&[0xaa, 0xbb, 0xcc]); // slot 0: Light3
+        raw[4..7].copy_from_slice(&[0x77, 0x88, 0x99]); // slot 1: Light2
+        raw[8..11].copy_from_slice(&[0x55, 0x66, 0x77]); // slot 2: Light1
+        raw[12..15].copy_from_slice(&[0x00, 0x78, 0xd4]); // slot 3: Base
+        raw[16..19].copy_from_slice(&[0x11, 0x22, 0x33]); // slot 4: Dark1
+        raw[20..23].copy_from_slice(&[0x01, 0x02, 0x03]); // slot 5: Dark2
+        raw[24..27].copy_from_slice(&[0x04, 0x05, 0x06]); // slot 6: Dark3
 
-        let (la, lh) = derive_accent_pair(true, Some(&palette), None);
-        assert_eq!(la.to_hex(), "#112233");
-        assert_eq!(lh.to_hex(), "#010203");
+        let dark = derive_accent_palette(false, Some(&raw), None);
+        assert_eq!(dark.base.to_hex(), "#0078d4");
+        assert_eq!(dark.hover.to_hex(), "#aabbcc");
+        assert_eq!(dark.light2.to_hex(), "#778899");
+        assert_eq!(dark.light1.to_hex(), "#556677");
+        assert_eq!(dark.dark1.to_hex(), "#112233");
+        assert_eq!(dark.dark2.to_hex(), "#010203");
+        assert_eq!(dark.dark3.to_hex(), "#040506");
+
+        let light = derive_accent_palette(true, Some(&raw), None);
+        assert_eq!(light.base.to_hex(), "#112233");
+        assert_eq!(light.hover.to_hex(), "#010203");
     }
 }

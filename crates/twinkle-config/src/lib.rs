@@ -34,6 +34,24 @@ pub enum ThemeMode {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum UiStyle {
+    System,
+    #[default]
+    Win10,
+    Win11,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanelVcpFeatures {
+    pub contrast: bool,
+    pub volume: bool,
+    pub input_source: bool,
+    pub power_state: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TrayIconStyle {
     #[default]
     Default,
@@ -284,6 +302,9 @@ impl Default for AppProfileRule {
 #[serde(default)]
 pub struct AppConfig {
     pub theme: ThemeMode,
+    pub ui_style: UiStyle,
+    pub use_acrylic: bool,
+    pub panel_vcp_features: PanelVcpFeatures,
     pub language: LanguageMode,
     pub tray_icon: TrayIconStyle,
     pub link_all_displays: bool,
@@ -311,6 +332,9 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             theme: ThemeMode::System,
+            ui_style: UiStyle::Win10,
+            use_acrylic: true,
+            panel_vcp_features: PanelVcpFeatures::default(),
             language: LanguageMode::System,
             tray_icon: TrayIconStyle::Default,
             link_all_displays: false,
@@ -387,6 +411,9 @@ mod tests {
         }"#;
         let cfg: AppConfig = serde_json::from_str(legacy).unwrap();
         assert_eq!(cfg.theme, ThemeMode::Dark);
+        assert_eq!(cfg.ui_style, UiStyle::Win10);
+        assert!(cfg.use_acrylic);
+        assert_eq!(cfg.panel_vcp_features, PanelVcpFeatures::default());
         assert_eq!(cfg.debounce_ms, 80);
         assert_eq!(cfg.scroll_step, 4);
         assert!(cfg.osd.enabled);
@@ -414,6 +441,9 @@ mod tests {
 
     #[test]
     fn m2_and_m3_enums_serialize_with_expected_names() {
+        assert_eq!(serde_json::to_string(&UiStyle::System).unwrap(), "\"system\"");
+        assert_eq!(serde_json::to_string(&UiStyle::Win10).unwrap(), "\"win10\"");
+        assert_eq!(serde_json::to_string(&UiStyle::Win11).unwrap(), "\"win11\"");
         assert_eq!(
             serde_json::to_string(&LanguageMode::ZhCn).unwrap(),
             "\"zh-CN\""

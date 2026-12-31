@@ -33,6 +33,15 @@ export interface MonitorInfo {
 
 export type ThemeMode = "system" | "dark" | "light";
 
+export type UiStyle = "system" | "win10" | "win11";
+
+export interface PanelVcpFeatures {
+  contrast: boolean;
+  volume: boolean;
+  input_source: boolean;
+  power_state: boolean;
+}
+
 export type TrayIconStyle =
   | "default"
   | "adaptive_sun"
@@ -44,13 +53,26 @@ export type LanguageMode = "system" | "en-US" | "zh-CN";
 
 export interface SystemThemeInfo {
   effective_theme: "dark" | "light";
+  effective_ui_style: "win10" | "win11";
+  os_is_win11: boolean;
   system_is_light: boolean;
   taskbar_is_light: boolean;
   transparency_enabled: boolean;
+  use_acrylic: boolean;
+  colored_taskbar: boolean;
   accent: string;
   accent_hover: string;
   accent_rgb: string;
   accent_fg: string;
+  accent_light: string;
+  accent_medium: string;
+  accent_dark: string;
+  accent_light1: string;
+  accent_light2: string;
+  accent_light3: string;
+  accent_dark1: string;
+  accent_dark2: string;
+  accent_dark3: string;
   system_locale: string;
 }
 
@@ -163,6 +185,9 @@ export interface AppProfileRule {
 
 export interface AppConfig {
   theme: ThemeMode;
+  ui_style: UiStyle;
+  use_acrylic: boolean;
+  panel_vcp_features: PanelVcpFeatures;
   language: LanguageMode;
   tray_icon: TrayIconStyle;
   link_all_displays: boolean;

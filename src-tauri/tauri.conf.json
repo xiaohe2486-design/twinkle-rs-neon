@@ -14,7 +14,7 @@
       {
         "label": "main",
         "title": "Twinkle RS",
-        "width": 360,
+        "width": 356,
         "height": 260,
         "resizable": false,
         "decorations": false,
@@ -22,7 +22,7 @@
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "visible": false,
-        "shadow": true
+        "shadow": false
       }
     ],
     "security": {
@@ -32,11 +32,23 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "publisher": "Twinkle RS Contributors",
+    "copyright": "Copyright © 2026 Twinkle RS Contributors",
+    "category": "Utility",
+    "shortDescription": "Lightweight display brightness & DDC/CI controller for Windows 10/11",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": false,
+        "installerIcon": "icons/icon.ico"
+      }
+    }
   }
 }

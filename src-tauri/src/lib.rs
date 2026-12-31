@@ -245,8 +245,13 @@ pub fn run() {
         .setup(move |app| {
             let app_handle = app.handle().clone();
 
-            // Sync system theme, transparency & Accent color before showing windows.
-            theme::apply_window_theme(&app_handle, initial_config.theme);
+            // Sync system theme, UI style, transparency & Accent palette before showing windows.
+            theme::apply_window_theme(
+                &app_handle,
+                initial_config.theme,
+                initial_config.ui_style,
+                initial_config.use_acrylic,
+            );
 
             // Idempotently ensure existing HKCU autostart entries include `--minimized`.
             if initial_config.autostart && !standalone_cli_exit {
@@ -364,7 +369,12 @@ pub fn run() {
                             .read()
                             .map(|c| c.clone())
                             .unwrap_or_default();
-                        let sys_theme = theme::apply_window_theme(&evt_app, cfg.theme);
+                        let sys_theme = theme::apply_window_theme(
+                            &evt_app,
+                            cfg.theme,
+                            cfg.ui_style,
+                            cfg.use_acrylic,
+                        );
                         tray::update_tray_icon(
                             &evt_app,
                             cfg.tray_icon,

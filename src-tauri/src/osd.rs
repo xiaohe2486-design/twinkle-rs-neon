@@ -116,6 +116,8 @@ fn show_osd_on_main_thread(app: &AppHandle, payload: OsdPayload, position: OsdPo
         {
             Ok(w) => {
                 let _ = w.set_ignore_cursor_events(true);
+                #[cfg(windows)]
+                crate::theme::apply_dwm_corner_preference(&w, false);
                 w
             }
             Err(e) => {

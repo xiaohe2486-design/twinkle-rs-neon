@@ -63,7 +63,7 @@ pub fn tray_tooltip(locale: Locale) -> &'static str {
 pub fn menu_refresh(locale: Locale) -> &'static str {
     match locale {
         Locale::EnUs => "Refresh Displays",
-        Locale::ZhCn => "刷新显示器",
+        Locale::ZhCn => "刷新显示器列表",
     }
 }
 
@@ -83,8 +83,8 @@ pub fn menu_quit(locale: Locale) -> &'static str {
 
 pub fn settings_window_title(locale: Locale) -> &'static str {
     match locale {
-        Locale::EnUs => "Twinkle RS — Settings",
-        Locale::ZhCn => "Twinkle RS — 设置",
+        Locale::EnUs => "Twinkle RS Settings",
+        Locale::ZhCn => "Twinkle RS 设置",
     }
 }
 

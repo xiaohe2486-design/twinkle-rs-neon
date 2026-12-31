@@ -267,8 +267,12 @@ pub fn get_config(state: State<'_, AppState>) -> AppConfig {
 /// Returns the current Windows theme, transparency, Accent palette, and system locale.
 #[tauri::command]
 pub fn get_system_theme(state: State<'_, AppState>) -> SystemThemeInfo {
-    let mode = state.config.read().map(|c| c.theme).unwrap_or_default();
-    theme::resolve_system_theme(mode)
+    let (mode, ui_style, use_acrylic) = state
+        .config
+        .read()
+        .map(|c| (c.theme, c.ui_style, c.use_acrylic))
+        .unwrap_or_default();
+    theme::resolve_system_theme(mode, ui_style, use_acrylic)
 }
 
 /// Hides the main flyout explicitly (e.g. pressing `Esc`).
@@ -298,6 +302,8 @@ pub fn save_config(
         prev_gamma_ov,
         prev_safe_mode,
         prev_theme,
+        prev_ui_style,
+        prev_use_acrylic,
         prev_icon,
         prev_lang,
         prev_curves,
@@ -317,6 +323,8 @@ pub fn save_config(
                 gamma_ov,
                 c.safe_mode,
                 c.theme,
+                c.ui_style,
+                c.use_acrylic,
                 c.tray_icon,
                 c.language,
                 curves,
@@ -379,9 +387,20 @@ pub fn save_config(
         brightness::emit_monitors_updated(&app);
     }
 
-    if config.theme != prev_theme || config.tray_icon != prev_icon {
-        let sys_theme = theme::apply_window_theme(&app, config.theme);
+    if config.theme != prev_theme
+        || config.ui_style != prev_ui_style
+        || config.use_acrylic != prev_use_acrylic
+        || config.tray_icon != prev_icon
+    {
+        let sys_theme =
+            theme::apply_window_theme(&app, config.theme, config.ui_style, config.use_acrylic);
         tray::update_tray_icon(&app, config.tray_icon, sys_theme.taskbar_is_light);
+        if config.ui_style != prev_ui_style {
+            if let Some(win) = app.get_webview_window("main") {
+                let anchor = state.tray_gate.lock().ok().and_then(|g| g.last_anchor());
+                tray::position_flyout_for_anchor(&win, anchor, None);
+            }
+        }
     }
 
     if config.language != prev_lang {
@@ -403,7 +422,7 @@ pub fn save_config(
     Ok(config)
 }
 
-/// Resizes the flyout window dynamically using the target monitor's DPI scale and work area.
+/// Resizes the flyout window dynamically using official Twinkle Tray widths and target monitor DPI.
 #[tauri::command]
 pub fn set_flyout_height(
     app: AppHandle,
@@ -411,14 +430,23 @@ pub fn set_flyout_height(
     height: u32,
 ) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("main") {
+        let (mode, ui_style, use_acrylic) = state
+            .config
+            .read()
+            .map(|c| (c.theme, c.ui_style, c.use_acrylic))
+            .unwrap_or_default();
+        let is_win11 =
+            theme::resolve_system_theme(mode, ui_style, use_acrylic).effective_ui_style == "win11";
+
         let anchor = state.tray_gate.lock().ok().and_then(|g| g.last_anchor());
         let scale = tray::find_target_monitor(&win, anchor)
             .map(|m| m.scale_factor())
             .or_else(|| win.scale_factor().ok())
             .unwrap_or(1.0);
-        let clamped = height.clamp(140, 680);
-        let phys_w = (360.0 * scale).round() as u32;
-        let phys_h = (clamped as f64 * scale).round() as u32;
+        let logical_w = if is_win11 { 380.0 } else { 356.0 };
+        let logical_h = (height + if is_win11 { 24 } else { 0 }).clamp(96, 720) as f64;
+        let phys_w = (logical_w * scale).round() as u32;
+        let phys_h = (logical_h * scale).round() as u32;
         win.set_size(PhysicalSize::new(phys_w, phys_h))
             .map_err(|e| e.to_string())?;
         tray::position_flyout_for_anchor(&win, anchor, Some((phys_w, phys_h)));
@@ -426,16 +454,16 @@ pub fn set_flyout_height(
     Ok(())
 }
 
-/// Opens or focuses the Settings window asynchronously with Win11 Mica backdrop.
+/// Opens or focuses the frameless official-style Settings window asynchronously.
 /// Closing the Settings window destroys its WebView2 completely to minimize idle RAM.
 #[tauri::command]
 pub async fn open_settings_window(app: AppHandle) -> Result<(), String> {
-    let (mode, lang) = {
+    let (mode, ui_style, use_acrylic, lang) = {
         let state = app.state::<AppState>();
         state
             .config
             .read()
-            .map(|c| (c.theme, c.language))
+            .map(|c| (c.theme, c.ui_style, c.use_acrylic, c.language))
             .unwrap_or_default()
     };
     let locale = i18n::resolve_locale(lang);
@@ -443,7 +471,7 @@ pub async fn open_settings_window(app: AppHandle) -> Result<(), String> {
     if let Some(existing) = app.get_webview_window("settings") {
         let _ = existing.unminimize();
         let _ = existing.set_title(i18n::settings_window_title(locale));
-        theme::apply_window_theme(&app, mode);
+        theme::apply_window_theme(&app, mode, ui_style, use_acrylic);
         let _ = existing.show();
         let _ = existing.set_focus();
         return Ok(());
@@ -455,15 +483,19 @@ pub async fn open_settings_window(app: AppHandle) -> Result<(), String> {
         WebviewUrl::App("index.html#/settings".into()),
     )
     .title(i18n::settings_window_title(locale))
-    .inner_size(860.0, 620.0)
-    .min_inner_size(680.0, 480.0)
+    .inner_size(1024.0, 720.0)
+    .min_inner_size(600.0, 450.0)
+    .decorations(false)
+    .transparent(true)
+    .maximizable(true)
+    .minimizable(true)
     .resizable(true)
     .visible(false)
     .center()
     .build()
     .map_err(|e| e.to_string())?;
 
-    theme::apply_window_theme(&app, mode);
+    theme::apply_window_theme(&app, mode, ui_style, use_acrylic);
     let _ = win.show();
     let _ = win.set_focus();
     Ok(())
