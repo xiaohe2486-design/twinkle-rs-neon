@@ -202,6 +202,19 @@ const EN_US = {
   logCopied: "Copied!",
   logClear: "Clear Log",
   logEmpty: "(log is empty)",
+
+  // Settings: M4 App Profiles & Portable Mode
+  navApps: "App Profiles",
+  headingApps: "Per-App Brightness Profiles",
+  appsHookNote: "Uses on-demand EVENT_SYSTEM_FOREGROUND hook (zero overhead when list is empty).",
+  appsRestoreLabel: "Restore Previous Brightness",
+  appsRestoreDesc: "Restore brightness levels when switching back to an unprofiled app",
+  addAppProfile: "+ Add Profile",
+  appsEmpty: "No app profiles configured. Zero foreground hook overhead.",
+  appsPickRunning: "Pick running app...",
+  appsRefreshRunning: "Refresh Apps",
+  appsProcessPlaceholder: "e.g. Code.exe or game",
+  portableHint: "Portable Mode: place a `portable/` folder or `.portable` file next to twinkle-rs.exe.",
 } as const;
 
 export type I18nKey = keyof typeof EN_US;
@@ -406,6 +419,19 @@ const ZH_CN: Record<I18nKey, string> = {
   logCopied: "已复制",
   logClear: "清空日志",
   logEmpty: "（日志为空）",
+
+  // Settings: M4 App Profiles & Portable Mode
+  navApps: "应用配置",
+  headingApps: "应用级亮度配置",
+  appsHookNote: "按需挂载 EVENT_SYSTEM_FOREGROUND Hook；规则为空时零 Hook 开销。",
+  appsRestoreLabel: "切离后恢复原亮度",
+  appsRestoreDesc: "从匹配的应用切回未配置应用时自动恢复之前的亮度",
+  addAppProfile: "+ 添加应用规则",
+  appsEmpty: "暂未配置应用规则（前台 Hook 未挂载，零开销）。",
+  appsPickRunning: "选择运行中应用...",
+  appsRefreshRunning: "刷新应用列表",
+  appsProcessPlaceholder: "例如 Code.exe 或 game",
+  portableHint: "便携模式：在 twinkle-rs.exe 同级放置 portable/ 目录或 .portable 标记文件即可自动切换。",
 };
 
 export function resolveLocale(mode: LanguageMode, systemLocale?: string): Locale {

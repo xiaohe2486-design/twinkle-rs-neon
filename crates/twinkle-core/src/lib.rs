@@ -17,8 +17,8 @@ pub use capabilities::MonitorCapabilities;
 pub use display_config::DisplayTargetMeta;
 pub use error::{CoreError, CoreResult};
 pub use events::{
-    get_idle_time_ms, is_exclusive_fullscreen, spawn_system_event_listener, SystemEvent,
-    SystemEventHandle,
+    get_idle_time_ms, is_exclusive_fullscreen, list_running_window_processes,
+    spawn_system_event_listener, SystemEvent, SystemEventHandle,
 };
 pub use monitor::{
     denormalize_vcp, mask_input_source, normalize_vcp, InputSourceOption, MonitorBackend,

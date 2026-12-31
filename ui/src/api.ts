@@ -31,6 +31,7 @@ export const api = {
     invoke<SolarPreview | null>("get_solar_preview", { latitude, longitude }),
   testOsd: () => invoke<void>("test_osd"),
   getDiagnostics: () => invoke<DiagnosticsInfo>("get_diagnostics"),
+  listRunningApps: () => invoke<string[]>("list_running_apps"),
   readLogTail: (maxLines?: number) =>
     invoke<string>("read_log_tail", { maxLines }),
   clearLog: () => invoke<void>("clear_log"),

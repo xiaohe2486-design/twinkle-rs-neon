@@ -139,10 +139,30 @@ pub fn compute_flyout_position(
 }
 
 fn build_tray_menu(app: &AppHandle, locale: Locale) -> tauri::Result<Menu<tauri::Wry>> {
+    use tauri::menu::{PredefinedMenuItem, Submenu};
+
+    let p100 = MenuItem::with_id(app, "preset-100", "100%", true, None::<&str>)?;
+    let p75 = MenuItem::with_id(app, "preset-75", "75%", true, None::<&str>)?;
+    let p50 = MenuItem::with_id(app, "preset-50", "50%", true, None::<&str>)?;
+    let p25 = MenuItem::with_id(app, "preset-25", "25%", true, None::<&str>)?;
+    let p0 = MenuItem::with_id(app, "preset-0", "0%", true, None::<&str>)?;
+    let presets = Submenu::with_items(
+        app,
+        i18n::menu_presets(locale),
+        true,
+        &[&p100, &p75, &p50, &p25, &p0],
+    )?;
+
+    let standby_i = MenuItem::with_id(app, "standby", i18n::menu_standby(locale), true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
     let refresh_i = MenuItem::with_id(app, "refresh", i18n::menu_refresh(locale), true, None::<&str>)?;
     let settings_i = MenuItem::with_id(app, "settings", i18n::menu_settings(locale), true, None::<&str>)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
     let quit_i = MenuItem::with_id(app, "quit", i18n::menu_quit(locale), true, None::<&str>)?;
-    Menu::with_items(app, &[&refresh_i, &settings_i, &quit_i])
+    Menu::with_items(
+        app,
+        &[&presets, &standby_i, &sep1, &refresh_i, &settings_i, &sep2, &quit_i],
+    )
 }
 
 /// Builds the system tray icon with left-click race-free toggle and right-click context menu.
@@ -166,22 +186,62 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .tooltip(i18n::tray_tooltip(locale))
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "refresh" => {
-                crate::spawn_refresh_async(app);
+        .on_menu_event(|app, event| {
+            let id = event.id.as_ref();
+            if let Some(level_str) = id.strip_prefix("preset-") {
+                if let Ok(level) = level_str.parse::<u32>() {
+                    let updated = crate::brightness::set_all_logical(app, level);
+                    let snapshot = crate::brightness::emit_monitors_updated(app);
+                    if !updated.is_empty() {
+                        let cfg = app
+                            .state::<AppState>()
+                            .config
+                            .read()
+                            .map(|c| c.clone())
+                            .unwrap_or_default();
+                        let items = crate::build_osd_items(&snapshot, &cfg, &updated);
+                        crate::osd::show_osd(app, items, None);
+                    }
+                }
+                return;
             }
-            "settings" => {
-                let h = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = commands::open_settings_window(h).await;
-                });
+            match id {
+                "standby" => {
+                    let state = app.state::<AppState>();
+                    let cfg = state.config.read().map(|c| c.clone()).unwrap_or_default();
+                    let hidden = crate::hidden_monitor_ids(&cfg);
+                    for mon in state.manager.list_cached() {
+                        if !hidden.contains(&mon.id) {
+                            let _ = state.manager.set_vcp(
+                                &mon.id,
+                                twinkle_core::VcpCode::PowerMode,
+                                0x04,
+                            );
+                        }
+                    }
+                    let locale = i18n::resolve_locale(cfg.language);
+                    crate::osd::show_osd(
+                        app,
+                        Vec::new(),
+                        Some(i18n::osd_standby_sent(locale).to_string()),
+                    );
+                }
+                "refresh" => {
+                    crate::spawn_refresh_async(app);
+                }
+                "settings" => {
+                    let h = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = commands::open_settings_window(h).await;
+                    });
+                }
+                "quit" => {
+                    let state = app.state::<AppState>();
+                    state.manager.shutdown();
+                    app.exit(0);
+                }
+                _ => {}
             }
-            "quit" => {
-                let state = app.state::<AppState>();
-                state.manager.shutdown();
-                app.exit(0);
-            }
-            _ => {}
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {

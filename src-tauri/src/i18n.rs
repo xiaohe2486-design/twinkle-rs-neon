@@ -122,3 +122,17 @@ pub fn osd_test_preview(locale: Locale) -> &'static str {
         Locale::ZhCn => "Twinkle RS OSD 预览",
     }
 }
+
+pub fn menu_presets(locale: Locale) -> &'static str {
+    match locale {
+        Locale::EnUs => "Quick Presets",
+        Locale::ZhCn => "快速预设",
+    }
+}
+
+pub fn menu_standby(locale: Locale) -> &'static str {
+    match locale {
+        Locale::EnUs => "Display Standby",
+        Locale::ZhCn => "显示器待机",
+    }
+}

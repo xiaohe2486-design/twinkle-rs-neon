@@ -4,6 +4,7 @@
 //! - User idle duration (`GetLastInputInfo`)
 //! - Exclusive fullscreen detection (`SHQueryUserNotificationState`)
 //! - On-demand, occlusion-safe taskbar scroll wheel hook (`WH_MOUSE_LL` + `WindowFromPoint` / `GA_ROOT`)
+//! - On-demand foreground window hook (`SetWinEventHook(EVENT_SYSTEM_FOREGROUND)`, zero overhead when empty)
 //! - Asynchronous `mpsc` dispatch thread so Win32 callbacks return immediately.
 
 use std::sync::Arc;
@@ -20,13 +21,17 @@ pub enum SystemEvent {
     TaskbarWheel { delta: i32 },
     /// Windows theme, transparency, or accent colorization changed.
     ThemeChanged,
+    /// Active foreground window changed to a new process executable path.
+    ForegroundAppChanged { exe_path: String },
 }
 
-/// Control handle for dynamically enabling/disabling the taskbar wheel hook.
+/// Control handle for dynamically enabling/disabling the taskbar wheel and foreground hooks.
 #[derive(Clone)]
 pub struct SystemEventHandle {
     #[cfg(windows)]
     wheel_enabled: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(windows)]
+    foreground_enabled: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(windows)]
     hwnd_raw: Arc<std::sync::atomic::AtomicIsize>,
 }
@@ -57,10 +62,38 @@ impl SystemEventHandle {
         #[cfg(not(windows))]
         let _ = enabled;
     }
+
+    /// Dynamically attaches or detaches `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)`.
+    pub fn set_foreground_hook_enabled(&self, enabled: bool) {
+        #[cfg(windows)]
+        {
+            use std::sync::atomic::Ordering;
+            use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+            use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+            self.foreground_enabled.store(enabled, Ordering::Relaxed);
+            let raw = self.hwnd_raw.load(Ordering::Relaxed);
+            if raw != 0 {
+                // SAFETY: `raw` points to our top-level hidden listener window.
+                unsafe {
+                    let _ = PostMessageW(
+                        HWND(raw as *mut core::ffi::c_void),
+                        WM_APP_SYNC_FOREGROUND,
+                        WPARAM(usize::from(enabled)),
+                        LPARAM(0),
+                    );
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = enabled;
+    }
 }
 
 #[cfg(windows)]
 const WM_APP_SYNC_WHEEL: u32 = 0x8000 + 1; // WM_APP + 1
+#[cfg(windows)]
+const WM_APP_SYNC_FOREGROUND: u32 = 0x8000 + 2; // WM_APP + 2
 
 /// Returns how many milliseconds have elapsed since the last keyboard/mouse input.
 #[cfg(windows)]
@@ -106,11 +139,92 @@ pub fn is_exclusive_fullscreen() -> bool {
     false
 }
 
+#[cfg(windows)]
+fn process_image_path_for_hwnd(hwnd: windows::Win32::Foundation::HWND) -> Option<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+
+    if hwnd.0.is_null() {
+        return None;
+    }
+    let mut pid: u32 = 0;
+    // SAFETY: Standard Win32 query on a window handle.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid == 0 {
+        return None;
+    }
+
+    // SAFETY: Handle is closed before returning.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(handle);
+        if ok && len > 0 {
+            Some(String::from_utf16_lossy(&buf[..len as usize]))
+        } else {
+            None
+        }
+    }
+}
+
+/// Returns sorted, deduplicated executable basenames of currently visible top-level windows.
+#[cfg(windows)]
+pub fn list_running_window_processes() -> Vec<String> {
+    use std::collections::BTreeSet;
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, IsWindowVisible};
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if IsWindowVisible(hwnd).as_bool() {
+            if let Some(full) = process_image_path_for_hwnd(hwnd) {
+                let base = full.rsplit(['\\', '/']).next().unwrap_or(&full).to_string();
+                if !base.is_empty() && !base.eq_ignore_ascii_case("twinkle-rs.exe") {
+                    let set = &mut *(lparam.0 as *mut BTreeSet<String>);
+                    set.insert(base);
+                }
+            }
+        }
+        BOOL(1)
+    }
+
+    let mut names = BTreeSet::<String>::new();
+    // SAFETY: `names` lives for the entire synchronous duration of `EnumWindows`.
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_proc),
+            LPARAM(&mut names as *mut BTreeSet<String> as isize),
+        );
+    }
+    names.into_iter().collect()
+}
+
+#[cfg(not(windows))]
+pub fn list_running_window_processes() -> Vec<String> {
+    Vec::new()
+}
+
 /// Spawns a dedicated Win32 listener thread (top-level hidden window for broadcast messages)
-/// plus an async event dispatcher thread. `WH_MOUSE_LL` is only installed while wheel dimming is enabled.
+/// plus an async event dispatcher thread. Both `WH_MOUSE_LL` and `EVENT_SYSTEM_FOREGROUND`
+/// hooks are installed strictly on demand (zero hook overhead when disabled).
 #[cfg(windows)]
 pub fn spawn_system_event_listener(
     initial_wheel_enabled: bool,
+    initial_foreground_enabled: bool,
     callback: Arc<dyn Fn(SystemEvent) + Send + Sync>,
 ) -> SystemEventHandle {
     use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -124,12 +238,15 @@ pub fn spawn_system_event_listener(
         RegisterPowerSettingNotification, UnregisterPowerSettingNotification, POWERBROADCAST_SETTING,
     };
     use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+    use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetAncestor,
         GetClassNameW, GetMessageW, RegisterClassW, SetWindowsHookExW, TranslateMessage,
-        UnhookWindowsHookEx, WindowFromPoint, DEVICE_NOTIFY_WINDOW_HANDLE, GA_ROOT, HHOOK, MSG,
-        MSLLHOOKSTRUCT, PBT_POWERSETTINGCHANGE, WH_MOUSE_LL, WINDOW_EX_STYLE, WM_DISPLAYCHANGE,
-        WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_SETTINGCHANGE, WNDCLASSW, WS_OVERLAPPED,
+        UnhookWindowsHookEx, WindowFromPoint, DEVICE_NOTIFY_WINDOW_HANDLE,
+        EVENT_SYSTEM_FOREGROUND, GA_ROOT, HHOOK, MSG, MSLLHOOKSTRUCT, PBT_POWERSETTINGCHANGE,
+        WH_MOUSE_LL, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+        WM_DISPLAYCHANGE, WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_SETTINGCHANGE, WNDCLASSW,
+        WS_OVERLAPPED,
     };
 
     const PBT_APMRESUMESUSPEND: usize = 0x0007;
@@ -139,20 +256,23 @@ pub fn spawn_system_event_listener(
     struct GlobalHookCtx {
         tx: mpsc::Sender<SystemEvent>,
         enable_wheel: Arc<AtomicBool>,
+        enable_foreground: Arc<AtomicBool>,
     }
 
     static HOOK_CTX: OnceLock<GlobalHookCtx> = OnceLock::new();
 
     let wheel_enabled = Arc::new(AtomicBool::new(initial_wheel_enabled));
+    let foreground_enabled = Arc::new(AtomicBool::new(initial_foreground_enabled));
     let hwnd_raw = Arc::new(AtomicIsize::new(0));
 
     let (tx, rx) = mpsc::channel::<SystemEvent>();
     let _ = HOOK_CTX.set(GlobalHookCtx {
         tx,
         enable_wheel: Arc::clone(&wheel_enabled),
+        enable_foreground: Arc::clone(&foreground_enabled),
     });
 
-    // Dedicated dispatch thread keeps wnd_proc and WH_MOUSE_LL non-blocking.
+    // Dedicated dispatch thread keeps wnd_proc, WH_MOUSE_LL, and WinEvent callbacks non-blocking.
     let _ = thread::Builder::new()
         .name("twinkle-event-dispatch".to_string())
         .spawn(move || {
@@ -266,8 +386,30 @@ pub fn spawn_system_event_listener(
         CallNextHookEx(HHOOK::default(), code, wparam, lparam)
     }
 
+    unsafe extern "system" fn win_event_proc(
+        _hook: HWINEVENTHOOK,
+        event: u32,
+        hwnd: HWND,
+        _id_object: i32,
+        _id_child: i32,
+        _id_event_thread: u32,
+        _dwms_event_time: u32,
+    ) {
+        if event != EVENT_SYSTEM_FOREGROUND {
+            return;
+        }
+        if let Some(ctx) = HOOK_CTX.get() {
+            if ctx.enable_foreground.load(Ordering::Relaxed) {
+                if let Some(exe_path) = process_image_path_for_hwnd(hwnd) {
+                    let _ = ctx.tx.send(SystemEvent::ForegroundAppChanged { exe_path });
+                }
+            }
+        }
+    }
+
     let hwnd_raw_thread = Arc::clone(&hwnd_raw);
     let wheel_enabled_thread = Arc::clone(&wheel_enabled);
+    let fg_enabled_thread = Arc::clone(&foreground_enabled);
     let _ = thread::Builder::new()
         .name("twinkle-win32-events".to_string())
         .spawn(move || unsafe {
@@ -325,6 +467,29 @@ pub fn spawn_system_event_listener(
                 None
             };
 
+            let install_fg_hook = || -> Option<HWINEVENTHOOK> {
+                let h = SetWinEventHook(
+                    EVENT_SYSTEM_FOREGROUND,
+                    EVENT_SYSTEM_FOREGROUND,
+                    None,
+                    Some(win_event_proc),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                );
+                if h.0.is_null() {
+                    None
+                } else {
+                    Some(h)
+                }
+            };
+
+            let mut fg_hook: Option<HWINEVENTHOOK> = if fg_enabled_thread.load(Ordering::Relaxed) {
+                install_fg_hook()
+            } else {
+                None
+            };
+
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
                 if msg.message == WM_APP_SYNC_WHEEL {
@@ -339,10 +504,24 @@ pub fn spawn_system_event_listener(
                     }
                     continue;
                 }
+                if msg.message == WM_APP_SYNC_FOREGROUND {
+                    let want = msg.wParam.0 != 0;
+                    if want && fg_hook.is_none() {
+                        fg_hook = install_fg_hook();
+                    } else if !want {
+                        if let Some(h) = fg_hook.take() {
+                            let _ = UnhookWinEvent(h);
+                        }
+                    }
+                    continue;
+                }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
 
+            if let Some(h) = fg_hook {
+                let _ = UnhookWinEvent(h);
+            }
             if let Some(h) = hook {
                 let _ = UnhookWindowsHookEx(h);
             }
@@ -353,6 +532,7 @@ pub fn spawn_system_event_listener(
 
     SystemEventHandle {
         wheel_enabled,
+        foreground_enabled,
         hwnd_raw,
     }
 }
@@ -360,6 +540,7 @@ pub fn spawn_system_event_listener(
 #[cfg(not(windows))]
 pub fn spawn_system_event_listener(
     _initial_wheel_enabled: bool,
+    _initial_foreground_enabled: bool,
     _callback: Arc<dyn Fn(SystemEvent) + Send + Sync>,
 ) -> SystemEventHandle {
     SystemEventHandle {}

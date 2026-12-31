@@ -1,4 +1,6 @@
+pub mod app_profiles;
 pub mod autostart;
+pub mod cli;
 pub mod logging;
 pub mod remap;
 pub mod scheduler;
@@ -253,6 +255,31 @@ pub struct HotkeyBinding {
     pub value: i32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppProfileRule {
+    pub id: String,
+    pub enabled: bool,
+    /// Process executable name (e.g. `"Code.exe"`) or path substring (case-insensitive).
+    pub process_name: String,
+    /// Target logical brightness (`0..=100`).
+    pub brightness: u32,
+    /// `None` applies to all visible displays; `Some(id)` applies to one display.
+    pub monitor_id: Option<String>,
+}
+
+impl Default for AppProfileRule {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            enabled: true,
+            process_name: String::new(),
+            brightness: 50,
+            monitor_id: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -271,6 +298,8 @@ pub struct AppConfig {
     pub ddc_retry_delay_ms: u64,
     pub custom_vcp_codes: Vec<CustomVcpCode>,
     pub solar_location: SolarLocationConfig,
+    pub app_profiles_restore_previous: bool,
+    pub app_profiles: Vec<AppProfileRule>,
     pub osd: OsdConfig,
     pub idle_dimming: IdleDimmingConfig,
     pub monitors: HashMap<String, MonitorPreference>,
@@ -296,6 +325,8 @@ impl Default for AppConfig {
             ddc_retry_delay_ms: 45,
             custom_vcp_codes: Vec::new(),
             solar_location: SolarLocationConfig::default(),
+            app_profiles_restore_previous: true,
+            app_profiles: Vec::new(),
             osd: OsdConfig::default(),
             idle_dimming: IdleDimmingConfig::default(),
             monitors: HashMap::new(),
@@ -346,7 +377,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_config_json_deserializes_with_m1_m2_and_m3_defaults() {
+    fn legacy_config_json_deserializes_with_m1_m2_m3_and_m4_defaults() {
         let legacy = r#"{
             "theme":"dark",
             "debounce_ms":80,
@@ -370,6 +401,8 @@ mod tests {
         assert_eq!(cfg.ddc_retry_delay_ms, 45);
         assert!(cfg.custom_vcp_codes.is_empty());
         assert!((cfg.solar_location.latitude - 35.6762).abs() < 1e-4);
+        assert!(cfg.app_profiles_restore_previous);
+        assert!(cfg.app_profiles.is_empty());
         let pref = cfg.monitors.get("m1").unwrap();
         assert!(pref.calibration_curve.is_empty());
         assert_eq!(pref.sdr_replaces_primary, None);

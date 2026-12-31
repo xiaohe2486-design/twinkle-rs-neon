@@ -22,6 +22,8 @@ const DEFAULT_CONFIG: AppConfig = {
   ddc_retry_delay_ms: 45,
   custom_vcp_codes: [],
   solar_location: { latitude: 35.6762, longitude: 139.6503 },
+  app_profiles_restore_previous: true,
+  app_profiles: [],
   osd: {
     enabled: true,
     hide_in_fullscreen: true,

@@ -1,4 +1,5 @@
 pub mod brightness;
+pub mod cli;
 pub mod commands;
 pub mod hotkeys;
 pub mod i18n;
@@ -13,6 +14,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, WindowEvent};
 use tracing::{error, info, warn};
+use twinkle_config::app_profiles::{AppProfileEngine, ProfileAction};
+use twinkle_config::cli::parse_cli_args;
 use twinkle_config::scheduler::TimeScheduler;
 use twinkle_config::{autostart, logging, store, AppConfig};
 use twinkle_core::{
@@ -34,6 +37,7 @@ pub struct AppState {
     pub tray_gate: Arc<Mutex<TrayClickGate>>,
     pub refresh_in_flight: Arc<AtomicBool>,
     pub fade_generation: Arc<AtomicU64>,
+    pub app_profiles: Mutex<AppProfileEngine>,
 }
 
 struct InFlightGuard(Arc<AtomicBool>);
@@ -41,6 +45,15 @@ impl Drop for InFlightGuard {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
     }
+}
+
+/// Returns `true` when the `EVENT_SYSTEM_FOREGROUND` WinEvent hook should be attached.
+pub fn wants_foreground_hook(cfg: &AppConfig) -> bool {
+    !cfg.safe_mode
+        && cfg
+            .app_profiles
+            .iter()
+            .any(|r| r.enabled && !r.process_name.trim().is_empty())
 }
 
 /// Extracts per-monitor SDR-primary and Gamma-fallback override maps from `AppConfig`.
@@ -91,16 +104,6 @@ pub fn spawn_refresh_async(app: &AppHandle) {
     }
 }
 
-fn is_minimized_arg(args: &[String]) -> bool {
-    args.iter().skip(1).any(|a| a == "--minimized" || a == "-m")
-}
-
-fn is_safe_mode_arg(args: &[String]) -> bool {
-    args.iter()
-        .skip(1)
-        .any(|a| a.eq_ignore_ascii_case("--safe-mode"))
-}
-
 /// Returns the set of monitor IDs currently marked `hidden` in `AppConfig`.
 pub fn hidden_monitor_ids(cfg: &AppConfig) -> HashSet<String> {
     cfg.monitors
@@ -138,14 +141,29 @@ pub fn build_osd_items(
 }
 
 pub fn run() {
-    logging::init_logging();
     let launch_args: Vec<String> = std::env::args().collect();
-    let start_minimized = is_minimized_arg(&launch_args);
-    let safe_mode_flag = is_safe_mode_arg(&launch_args);
-    info!("Twinkle RS starting (minimized={start_minimized}, safe_mode_flag={safe_mode_flag})...");
+
+    // Handle standalone CLI queries (--help, --List) before WebView2 / Tauri startup.
+    if let Some(code) = cli::try_handle_standalone_info(&launch_args) {
+        std::process::exit(code);
+    }
+
+    logging::init_logging();
+    let startup_cli = parse_cli_args(&launch_args).unwrap_or_else(|e| {
+        warn!("CLI parse warning: {e}");
+        Default::default()
+    });
+    let standalone_cli_exit = startup_cli.has_hardware_action() && !startup_cli.panel;
+    let start_minimized = startup_cli.minimized || standalone_cli_exit;
+    info!(
+        "Twinkle RS v{} starting (portable={}, minimized={start_minimized}, safe_mode_flag={}, cli_exit={standalone_cli_exit})...",
+        env!("CARGO_PKG_VERSION"),
+        store::is_portable_mode(),
+        startup_cli.safe_mode
+    );
 
     let mut initial_config = store::load_config();
-    if safe_mode_flag {
+    if startup_cli.safe_mode {
         initial_config.safe_mode = true;
     }
 
@@ -170,14 +188,25 @@ pub fn run() {
         tray_gate: Arc::new(Mutex::new(TrayClickGate::default())),
         refresh_in_flight: Arc::new(AtomicBool::new(false)),
         fade_generation: Arc::new(AtomicU64::new(0)),
+        app_profiles: Mutex::new(AppProfileEngine::new()),
     };
 
+    let startup_cli_setup = startup_cli.clone();
     let res = tauri::Builder::default()
         // Single-instance MUST be registered first (ADR-004).
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             info!("Secondary instance invoked with args: {:?}", args);
-            if !is_minimized_arg(&args) {
-                tray::show_flyout(app, None);
+            match parse_cli_args(&args) {
+                Ok(opts) if opts.has_runtime_action() => {
+                    cli::execute_cli_in_app(app, &opts);
+                }
+                Ok(opts) if !opts.minimized => {
+                    tray::show_flyout(app, None);
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    warn!("Invalid forwarded CLI args: {e}");
+                }
             }
         }))
         .plugin(
@@ -201,6 +230,7 @@ pub fn run() {
             commands::get_solar_preview,
             commands::test_osd,
             commands::get_diagnostics,
+            commands::list_running_apps,
             commands::read_log_tail,
             commands::clear_log,
             commands::open_data_folder,
@@ -219,7 +249,7 @@ pub fn run() {
             theme::apply_window_theme(&app_handle, initial_config.theme);
 
             // Idempotently ensure existing HKCU autostart entries include `--minimized`.
-            if initial_config.autostart {
+            if initial_config.autostart && !standalone_cli_exit {
                 if let Err(e) = autostart::set_autostart(true) {
                     warn!("Failed to sync autostart entry with --minimized: {e}");
                 }
@@ -229,10 +259,35 @@ pub fn run() {
                 if let Some(main_win) = app.get_webview_window("main") {
                     tray::position_flyout_for_anchor(&main_win, None, None);
                 }
-                info!("Started minimized to system tray (--minimized).");
+                info!("Started minimized to system tray.");
             } else {
                 tray::show_flyout(&app_handle, None);
                 info!("Main flyout window positioned and shown.");
+            }
+
+            // Standalone one-shot CLI hardware execution (--Set / --Offset / --VCP without --Panel)
+            if standalone_cli_exit {
+                let cli_app = app_handle.clone();
+                let cli_opts = startup_cli_setup.clone();
+                let debounce_ms = initial_config.debounce_ms;
+                let osd_duration = initial_config.osd.duration_ms.clamp(400, 6000);
+                std::thread::Builder::new()
+                    .name("twinkle-cli".to_string())
+                    .spawn(move || {
+                        let st = cli_app.state::<AppState>();
+                        let _ = st.manager.refresh();
+                        st.logical_cache.invalidate_all();
+                        cli::execute_cli_in_app(&cli_app, &cli_opts);
+                        let wait_ms = if cli_opts.overlay {
+                            (osd_duration + 250).max(debounce_ms + 350)
+                        } else {
+                            debounce_ms + 350
+                        };
+                        std::thread::sleep(Duration::from_millis(wait_ms));
+                        st.manager.shutdown();
+                        cli_app.exit(0);
+                    })?;
+                return Ok(());
             }
 
             // Build system tray
@@ -248,18 +303,33 @@ pub fn run() {
                     warn!("Initial hotkey registration warning: {e}");
                 }
             } else {
-                info!("Safe Mode enabled: hotkeys, wheel hook, extra VCP, and schedules paused.");
+                info!("Safe Mode enabled: hotkeys, hooks, extra VCP, and schedules paused.");
             }
 
-            // Initial non-blocking hardware scan
-            spawn_refresh_async(&app_handle);
+            // Initial non-blocking hardware scan (optionally followed by startup CLI action w/ --Panel)
+            if startup_cli_setup.has_runtime_action() {
+                let cli_app = app_handle.clone();
+                let cli_opts = startup_cli_setup.clone();
+                std::thread::Builder::new()
+                    .name("twinkle-cli-init".to_string())
+                    .spawn(move || {
+                        let st = cli_app.state::<AppState>();
+                        let _ = st.manager.refresh();
+                        st.logical_cache.invalidate_all();
+                        cli::execute_cli_in_app(&cli_app, &cli_opts);
+                    })?;
+            } else {
+                spawn_refresh_async(&app_handle);
+            }
 
-            // System event listener: display hot-plug, Modern Standby wake, theme changes, taskbar wheel
+            // System event listener: display hot-plug, Modern Standby wake, theme changes,
+            // on-demand taskbar wheel hook, and on-demand foreground App Profiles hook.
             let evt_config = Arc::clone(&config);
             let evt_app = app_handle.clone();
             let rescan_seq = Arc::new(AtomicU64::new(0));
             let event_handle = spawn_system_event_listener(
                 !initial_config.safe_mode && initial_config.taskbar_wheel_enabled,
+                wants_foreground_hook(&initial_config),
                 Arc::new(move |event| match event {
                     SystemEvent::DisplayChanged | SystemEvent::PowerResume => {
                         let seq = rescan_seq.fetch_add(1, Ordering::SeqCst) + 1;
@@ -300,6 +370,62 @@ pub fn run() {
                             cfg.tray_icon,
                             sys_theme.taskbar_is_light,
                         );
+                    }
+                    SystemEvent::ForegroundAppChanged { exe_path } => {
+                        let cfg = evt_config
+                            .read()
+                            .map(|c| c.clone())
+                            .unwrap_or_default();
+                        if cfg.safe_mode || cfg.app_profiles.is_empty() {
+                            return;
+                        }
+                        let st = evt_app.state::<AppState>();
+                        let hidden = hidden_monitor_ids(&cfg);
+                        let projected = st
+                            .logical_cache
+                            .project_monitors(st.manager.list_cached(), &cfg);
+                        let visible: Vec<MonitorInfo> = projected
+                            .into_iter()
+                            .filter(|m| !hidden.contains(&m.id))
+                            .collect();
+                        let current_levels = commands::snapshot_brightness(&visible);
+
+                        let action = st
+                            .app_profiles
+                            .lock()
+                            .map(|mut eng| {
+                                eng.on_foreground_change(
+                                    &exe_path,
+                                    &cfg.app_profiles,
+                                    cfg.app_profiles_restore_previous,
+                                    &current_levels,
+                                )
+                            })
+                            .unwrap_or(ProfileAction::NoChange);
+
+                        match action {
+                            ProfileAction::NoChange => {}
+                            ProfileAction::Apply {
+                                rule_id,
+                                monitor_id,
+                                brightness,
+                            } => {
+                                info!("App profile `{rule_id}` matched `{exe_path}` -> {brightness}%");
+                                if let Some(id) = monitor_id.as_deref() {
+                                    let _ = brightness::set_single_logical(&evt_app, id, brightness);
+                                } else {
+                                    brightness::set_all_logical(&evt_app, brightness);
+                                }
+                                brightness::emit_monitors_updated(&evt_app);
+                            }
+                            ProfileAction::Restore(prev_levels) => {
+                                info!("Restoring pre-profile brightness levels after leaving profiled app");
+                                for (id, prev) in prev_levels {
+                                    let _ = brightness::set_single_logical(&evt_app, &id, prev);
+                                }
+                                brightness::emit_monitors_updated(&evt_app);
+                            }
+                        }
                     }
                 }),
             );

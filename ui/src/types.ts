@@ -153,6 +153,14 @@ export interface HotkeyBinding {
   value: number;
 }
 
+export interface AppProfileRule {
+  id: string;
+  enabled: boolean;
+  process_name: string;
+  brightness: number;
+  monitor_id: string | null;
+}
+
 export interface AppConfig {
   theme: ThemeMode;
   language: LanguageMode;
@@ -169,6 +177,8 @@ export interface AppConfig {
   ddc_retry_delay_ms: number;
   custom_vcp_codes: CustomVcpCode[];
   solar_location: SolarLocationConfig;
+  app_profiles_restore_previous: boolean;
+  app_profiles: AppProfileRule[];
   osd: OsdConfig;
   idle_dimming: IdleDimmingConfig;
   monitors: Record<string, MonitorPreference>;

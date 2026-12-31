@@ -3,6 +3,7 @@ import { api } from "../api";
 import { type I18nKey, type Locale, t } from "../i18n";
 import type {
   AppConfig,
+  AppProfileRule,
   CurvePoint,
   CustomVcpCode,
   DiagnosticsInfo,
@@ -22,7 +23,7 @@ import { CurveEditor } from "./CurveEditor";
 import { HotkeyRecorder } from "./HotkeyRecorder";
 import { TrayIconPreview } from "./Icons";
 
-type Tab = "general" | "monitors" | "ddc" | "schedule" | "hotkeys" | "diagnostics";
+type Tab = "general" | "monitors" | "ddc" | "schedule" | "apps" | "hotkeys" | "diagnostics";
 
 interface Props {
   monitors: MonitorInfo[];
@@ -111,6 +112,10 @@ export const SettingsPanel: React.FC<Props> = ({
   // Solar preview state
   const [solarPreview, setSolarPreview] = useState<SolarPreview | null>(null);
 
+  // App profiles state
+  const [runningApps, setRunningApps] = useState<string[]>([]);
+  const [procDrafts, setProcDrafts] = useState<Record<string, string>>({});
+
   // Diagnostics & logs state
   const [diag, setDiag] = useState<DiagnosticsInfo | null>(null);
   const [logText, setLogText] = useState<string>("");
@@ -170,11 +175,32 @@ export const SettingsPanel: React.FC<Props> = ({
     const merged: MonitorPreference = { ...existing, ...patch };
     const lo = clamp(merged.min_remap, 0, 100);
     const hi = clamp(Math.max(lo, merged.max_remap), 0, 100);
+    let nextCurve = merged.calibration_curve;
+    if (
+      (patch.min_remap !== undefined || patch.max_remap !== undefined) &&
+      patch.calibration_curve === undefined &&
+      nextCurve.length > 0
+    ) {
+      let prevHw = lo;
+      nextCurve = nextCurve.map((pt, idx) => {
+        if (idx === 0 || pt.logical === 0) {
+          prevHw = lo;
+          return { ...pt, hardware: lo };
+        }
+        if (idx === nextCurve.length - 1 || pt.logical === 100) {
+          prevHw = hi;
+          return { ...pt, hardware: hi };
+        }
+        const hw = clamp(pt.hardware, prevHw, hi);
+        prevHw = hw;
+        return { ...pt, hardware: hw };
+      });
+    }
     persist({
       ...config,
       monitors: {
         ...config.monitors,
-        [id]: { ...merged, min_remap: lo, max_remap: hi },
+        [id]: { ...merged, min_remap: lo, max_remap: hi, calibration_curve: nextCurve },
       },
     });
   };
@@ -240,6 +266,46 @@ export const SettingsPanel: React.FC<Props> = ({
     });
   };
 
+  const refreshRunningApps = () => {
+    api.listRunningApps().then(setRunningApps).catch(() => setRunningApps([]));
+  };
+
+  useEffect(() => {
+    if (tab === "apps") {
+      refreshRunningApps();
+    }
+  }, [tab]);
+
+  const addAppProfile = (presetName = "") => {
+    const nextRule: AppProfileRule = {
+      id: `app-${Date.now()}`,
+      enabled: true,
+      process_name: presetName,
+      brightness: 50,
+      monitor_id: null,
+    };
+    persist({
+      ...config,
+      app_profiles: [...config.app_profiles, nextRule],
+    });
+  };
+
+  const commitAppProcess = (idx: number, rule: AppProfileRule) => {
+    if (!(rule.id in procDrafts)) return;
+    const raw = procDrafts[rule.id];
+    const nextName = raw.trim();
+    setProcDrafts((prev) => {
+      const copy = { ...prev };
+      delete copy[rule.id];
+      return copy;
+    });
+    if (nextName !== rule.process_name) {
+      const next = [...config.app_profiles];
+      next[idx] = { ...rule, process_name: nextName };
+      persist({ ...config, app_profiles: next });
+    }
+  };
+
   const addHotkey = () => {
     const nextKey: HotkeyBinding = {
       id: `hk-${Date.now()}`,
@@ -300,6 +366,12 @@ export const SettingsPanel: React.FC<Props> = ({
           onClick={() => setTab("schedule")}
         >
           {t(locale, "navSchedule")}
+        </button>
+        <button
+          className={`nav-item ${tab === "apps" ? "active" : ""}`}
+          onClick={() => setTab("apps")}
+        >
+          {t(locale, "navApps")}
         </button>
         <button
           className={`nav-item ${tab === "hotkeys" ? "active" : ""}`}
@@ -702,8 +774,9 @@ export const SettingsPanel: React.FC<Props> = ({
                           value={pref.max_remap}
                           title={t(locale, "maxRemapLabel")}
                           onChange={(e) => {
+                            const raw = Number(e.target.value);
                             const nextMax = clamp(
-                              Number(e.target.value) || 100,
+                              e.target.value === "" || !Number.isFinite(raw) ? 100 : raw,
                               0,
                               100
                             );
@@ -1210,6 +1283,154 @@ export const SettingsPanel: React.FC<Props> = ({
           </>
         )}
 
+        {tab === "apps" && (
+          <>
+            <div className="setting-row" style={{ marginBottom: 12 }}>
+              <div>
+                <h2 style={{ margin: 0 }}>{t(locale, "headingApps")}</h2>
+                <small>{t(locale, "appsHookNote")}</small>
+              </div>
+              <button className="btn-primary" onClick={() => addAppProfile("")}>
+                {t(locale, "addAppProfile")}
+              </button>
+            </div>
+
+            <div className="setting-group">
+              <div className="setting-row">
+                <div>
+                  {t(locale, "appsRestoreLabel")}
+                  <small>{t(locale, "appsRestoreDesc")}</small>
+                </div>
+                <input
+                  type="checkbox"
+                  className="fluent-toggle"
+                  checked={config.app_profiles_restore_previous}
+                  onChange={(e) =>
+                    persist({
+                      ...config,
+                      app_profiles_restore_previous: e.target.checked,
+                    })
+                  }
+                />
+              </div>
+              <div className="setting-row setting-row-wrap">
+                <select
+                  defaultValue=""
+                  onChange={(e) => {
+                    const picked = e.target.value;
+                    if (picked) {
+                      addAppProfile(picked);
+                      e.target.value = "";
+                    }
+                  }}
+                >
+                  <option value="">{t(locale, "appsPickRunning")}</option>
+                  {runningApps.map((appName) => (
+                    <option key={appName} value={appName}>
+                      {appName}
+                    </option>
+                  ))}
+                </select>
+                <button className="btn-chip" onClick={refreshRunningApps}>
+                  {t(locale, "appsRefreshRunning")}
+                </button>
+              </div>
+            </div>
+
+            {config.app_profiles.length === 0 ? (
+              <div className="empty-state">{t(locale, "appsEmpty")}</div>
+            ) : (
+              config.app_profiles.map((rule, idx) => {
+                const draftVal =
+                  rule.id in procDrafts ? procDrafts[rule.id] : rule.process_name;
+                return (
+                  <div className="setting-group" key={rule.id}>
+                    <div className="setting-row setting-row-wrap">
+                      <input
+                        type="checkbox"
+                        className="fluent-toggle"
+                        checked={rule.enabled}
+                        onChange={(e) => {
+                          const next = [...config.app_profiles];
+                          next[idx] = { ...rule, enabled: e.target.checked };
+                          persist({ ...config, app_profiles: next });
+                        }}
+                      />
+                      <input
+                        type="text"
+                        value={draftVal}
+                        placeholder={t(locale, "appsProcessPlaceholder")}
+                        onChange={(e) =>
+                          setProcDrafts((prev) => ({
+                            ...prev,
+                            [rule.id]: e.target.value,
+                          }))
+                        }
+                        onBlur={() => commitAppProcess(idx, rule)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            commitAppProcess(idx, rule);
+                          }
+                        }}
+                        style={{ width: 168 }}
+                      />
+                      <label className="setting-inline-label">
+                        <span>%</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          value={rule.brightness}
+                          onChange={(e) => {
+                            const next = [...config.app_profiles];
+                            next[idx] = {
+                              ...rule,
+                              brightness: clamp(Number(e.target.value) || 0, 0, 100),
+                            };
+                            persist({ ...config, app_profiles: next });
+                          }}
+                          style={{ width: 58 }}
+                        />
+                      </label>
+                      <select
+                        value={rule.monitor_id ?? ""}
+                        onChange={(e) => {
+                          const next = [...config.app_profiles];
+                          next[idx] = {
+                            ...rule,
+                            monitor_id: e.target.value || null,
+                          };
+                          persist({ ...config, app_profiles: next });
+                        }}
+                      >
+                        <option value="">{t(locale, "allDisplays")}</option>
+                        {sortedMonitors.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {config.monitors[m.id]?.custom_name || m.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        className="btn-danger"
+                        onClick={() =>
+                          persist({
+                            ...config,
+                            app_profiles: config.app_profiles.filter(
+                              (r) => r.id !== rule.id
+                            ),
+                          })
+                        }
+                      >
+                        {t(locale, "delete")}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </>
+        )}
+
         {tab === "hotkeys" && (
           <>
             <div className="setting-row" style={{ marginBottom: 12 }}>
@@ -1445,6 +1666,9 @@ export const SettingsPanel: React.FC<Props> = ({
                 <span>{t(locale, "diagLogPath")}</span>
                 <span className="diag-path">{diag?.log_path ?? "—"}</span>
               </div>
+              <small style={{ color: "var(--text-secondary)", fontSize: 11 }}>
+                {t(locale, "portableHint")}
+              </small>
             </div>
 
             <h3>{t(locale, "headingMonitorsDiag")}</h3>

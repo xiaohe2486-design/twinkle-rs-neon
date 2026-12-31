@@ -196,12 +196,18 @@ pub fn get_diagnostics(state: State<'_, AppState>) -> DiagnosticsInfo {
         .unwrap_or(false);
     DiagnosticsInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
-        portable_mode: false,
+        portable_mode: store::is_portable_mode(),
         safe_mode,
         config_path: store::config_path().display().to_string(),
         log_path: logging::log_path().display().to_string(),
         monitor_count: state.manager.list_cached().len(),
     }
+}
+
+/// Returns sorted executable basenames of currently visible top-level desktop apps.
+#[tauri::command]
+pub fn list_running_apps() -> Vec<String> {
+    twinkle_core::list_running_window_processes()
 }
 
 /// Reads the trailing lines of `twinkle-rs.log`.
@@ -338,9 +344,16 @@ pub fn save_config(
         .manager
         .set_monitor_overrides(next_sdr_ov, next_gamma_ov.clone());
 
+    let want_fg = crate::wants_foreground_hook(&config);
     if let Ok(guard) = state.event_handle.lock() {
         if let Some(handle) = guard.as_ref() {
             handle.set_taskbar_wheel_enabled(!config.safe_mode && config.taskbar_wheel_enabled);
+            handle.set_foreground_hook_enabled(want_fg);
+        }
+    }
+    if !want_fg {
+        if let Ok(mut eng) = state.app_profiles.lock() {
+            eng.reset();
         }
     }
 
