@@ -1,5 +1,15 @@
 # Changelog
 
+## `v0.2.0-m2` — 2026-12-31
+- Added `crates/twinkle-config/src/remap.rs`: pure bidirectional `logical_to_hardware` / `hardware_to_logical` & `normalize_bounds` helpers with unit tests; added `TrayIconStyle` (5 styles) and `LanguageMode` (`system`, `en-US`, `zh-CN`) to `AppConfig` with legacy deserialization compatibility.
+- Updated `crates/twinkle-config/src/autostart.rs` (`format_autostart_command`) to launch with `--minimized` (idempotently synced on startup when autostart is enabled).
+- Added `SystemEvent::ThemeChanged` in `crates/twinkle-core/src/events.rs` handling `WM_SETTINGCHANGE("ImmersiveColorSet")` and `WM_DWMCOLORIZATIONCOLORCHANGED`.
+- Added `src-tauri/src/i18n.rs`, `src-tauri/src/theme.rs` (HKCU Personalize + DWM AccentPalette reader, Acrylic/Mica tint sync, `system-theme-updated` event), `src-tauri/src/tray_icons.rs` (procedural 32×32 RGBA renderer for 5 adaptive icon styles), and `src-tauri/src/brightness.rs` (`LogicalBrightnessCache` zero-bounce projection + unified logical write helpers).
+- Upgraded `src-tauri/src/tray.rs`: `TrayClickGate` blur-to-click race fix, pure `work_area()` multi-monitor / negative-coord / taskbar-edge-aware positioning, async non-blocking tray refresh (`spawn_refresh_async` with `AtomicBool` guard), and live tray icon/menu locale refresh.
+- Upgraded `commands.rs` (`async fn refresh_monitors`, `get_system_theme`, `hide_flyout`, DPI-aware `set_flyout_height`, live theme/icon/lang/remap sync), `hotkeys.rs` (unified logical brightness + localized OSD notices), and `lib.rs` (`--minimized` launch handling while keeping startup flyout show + 800 ms blur grace for normal launches).
+- Upgraded React frontend (`ui/src/i18n.ts`, `Icons.tsx`, `App.tsx`, `FlyoutPanel.tsx`, `MonitorSlider.tsx`, `OsdOverlay.tsx`, `SettingsPanel.tsx`, `styles.css`): 1:1 Win11 Fluent polish, dynamic `--accent` tokens, WinUI 3 slider ring, entrance animations (`prefers-reduced-motion` aware), wheel/arrow/`Shift`/`PageUp`/`PageDown`/`Esc`, 2nd-click confirmation for VCP `0xD6` Power Off (per-monitor and flyout footer), visual 5-style tray icon picker, expanded General/Monitors/Hotkeys settings, and full `zh-CN` / `en-US` i18n.
+- **Verified**: UI `tsc` + `vite build` pass (2.15 s, 180.24 kB JS / 11.32 kB CSS); Linux Clippy 0 warnings; Linux unit tests **35/35** (`twinkle-config` 11/11, `twinkle-core` 24/24); Windows MSVC workspace Clippy (`--all-targets`) 0 warnings; MSVC release artifacts staged in `dist-artifacts/` (`twinkle-rs.exe` 5.87 MiB / 6,160,384 B, `probe.exe` 356.5 KiB / 365,056 B, `Twinkle RS_0.1.0_x64-setup.exe` 1.76 MiB / 1,844,524 B), COFF imports pure UCRT with zero MinGW DLLs.
+
 ## `v0.2.0-m1` — 2026-12-30
 - Added `docs/05-TOKEN-LEDGER.md` Obsidian token usage ledger (`9b9bc60`).
 - Added `crates/twinkle-core/src/display_config.rs`: `QueryDisplayConfig` EDID names, stable `monitorDevicePath` IDs, WMI-to-CCD matcher, HDR detection, and SDR white-level read/write (`DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL = 11` / `-18` packet).

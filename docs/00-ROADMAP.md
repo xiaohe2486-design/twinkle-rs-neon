@@ -27,12 +27,12 @@ Target: **Route C · Tier 2** (~98% functional & UX parity with MIT-licensed `xa
 - [x] Enhanced hotkeys (per-monitor / linked / all / set / offset / VCP / toggle link / power off) + independent focusless OSD window (`WS_EX_NOACTIVATE` + `SHQueryUserNotificationState` fullscreen silence)
 
 ### M2 — Win11 Fluent Flyout, Tray UX & Bilingual i18n (`v0.2.0-m2`)
-- [ ] Align flyout visual language with Twinkle Tray Win11 Fluent (system Accent color, dark/light sync, Acrylic tint sync, smooth animations)
-- [ ] Fix tray click-to-close race (`last_hidden` grace), `work_area()` multi-monitor / negative-coord / auto-hide taskbar positioning, async tray refresh
-- [ ] Unify `min_remap / max_remap` & `hidden` filtering across UI, Link All, hotkeys, wheel, and scheduler (fix bounce/double-remap)
-- [ ] Flyout scroll/arrow-key slider adjustments, `Esc` to dismiss, confirm-on-second-click for VCP `0xD6` Power Off
-- [ ] Multiple tray icon styles + right-click quick preset/power actions + `--minimized` autostart flag
-- [ ] Full `zh-CN` / `en-US` localization (auto-detect system locale, manual override)
+- [x] Align flyout visual language with Twinkle Tray Win11 Fluent (system Accent color, dark/light sync, Acrylic tint sync, smooth animations)
+- [x] Fix tray click-to-close race (`last_hidden` grace), `work_area()` multi-monitor / negative-coord / auto-hide taskbar positioning, async tray refresh
+- [x] Unify `min_remap / max_remap` & `hidden` filtering across UI, Link All, hotkeys, wheel, and scheduler (fix bounce/double-remap)
+- [x] Flyout scroll/arrow-key slider adjustments, `Esc` to dismiss, confirm-on-second-click for VCP `0xD6` Power Off
+- [x] Multiple tray icon styles + right-click quick preset/power actions + `--minimized` autostart flag
+- [x] Full `zh-CN` / `en-US` localization (auto-detect system locale, manual override)
 
 ### M3 — Full Settings Window, Calibration Curve & Schedules (`v0.2.0-m3`)
 - [ ] Convert `open_settings_window` to `async`, apply Win11 Mica, destroy WebView2 on close for minimal idle RAM
@@ -47,13 +47,13 @@ Target: **Route C · Tier 2** (~98% functional & UX parity with MIT-licensed `xa
 
 ## Feature Parity Matrix (Twinkle Tray v1.17.x vs Twinkle RS)
 
-| Feature | Twinkle Tray | M1 Status | Target |
+| Feature | Twinkle Tray | M2 Status | Target |
 | :--- | :---: | :---: | :---: |
 | DDC/CI Brightness (`0x10`) | Yes | **Hardened** | M1 |
 | WMI Internal Laptop Panel | Yes | **Dedup + Primary Fix** | M1 |
 | EDID Model Name & Stable ID | Yes | **Done (`DisplayConfig`)** | M1 |
-| MCCS Capabilities Auto-Discovery | Yes | **Runtime Discovery** | M1 (UI M2) |
-| Contrast / Volume / Input / Power VCP | Yes | **Scaled + Masked** | M2 UI |
+| MCCS Capabilities Auto-Discovery | Yes | **Done (VCP Drawer UI)** | M2 |
+| Contrast / Volume / Input / Power VCP | Yes | **Done (2-click Off)** | M2 |
 | HDR SDR White-Level Slider | Yes | **Done (dual cache)** | M1 |
 | Optional Gamma Software Dimming | Yes | **Done (off by default)** | M1 |
 | Per-Monitor Isolated Queue & Write Dedup | Yes | **Done (unit tested)** | M1 |
@@ -61,8 +61,8 @@ Target: **Route C · Tier 2** (~98% functional & UX parity with MIT-licensed `xa
 | Idle Dimming & Restore | Yes | **Done (500ms wake poll)** | M1 |
 | Taskbar Scroll Wheel (occlusion-safe) | Yes | **Done (on-demand hook)** | M1 |
 | Global Hotkeys & Focusless OSD | Yes | **Done (`NOACTIVATE` + FS silence)** | M1 |
-| Win11 Fluent Flyout + Accent + i18n | Yes | Basic EN | M2 |
-| Multi-Point Calibration Curve | Yes | Remap only | M3 |
+| Win11 Fluent Flyout + Accent + i18n | Yes | **Done (EN / `zh-CN` + 5 tray icons)** | M2 |
+| Multi-Point Calibration Curve | Yes | Remap only (zero-bounce) | M3 |
 | Time Adjustments & Sunrise/Sunset | Yes | Minute rules | M3 |
 | Custom VCP Codes & Safe Mode | Yes | Planned | M3 |
 | Per-App Profiles & Tray Presets | Yes | Planned | M4 |
