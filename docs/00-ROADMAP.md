@@ -15,16 +15,16 @@ Target: **Route C · Tier 2** (~98% functional & UX parity with MIT-licensed `xa
 - [x] Verify UI `tsc`/`build`, Linux tests (11/11), Windows MSVC `clippy`, `cargo-xwin` release `.exe` + NSIS bundle
 
 ### M1 — Hardware Core Hardening, Hotkeys & Focusless OSD (`v0.2.0-m1`)
-- [ ] `QueryDisplayConfig` EDID real model names + stable `monitorDevicePath` IDs (drop mutable `\\.\DISPLAYx`)
-- [ ] Per-monitor isolated worker threads + cached `PHYSICAL_MONITOR` handles (auto-recreate on error) + EEPROM write dedup
-- [ ] Use parsed MCCS capabilities for VCP availability & actual `0x60` ports; bidirectional `max` scaling for contrast/volume
-- [ ] HDR SDR white-level control (`GET_SDR_WHITE_LEVEL = 11` / `DisplayConfigSetDeviceInfo(-18)`) with independent SDR/HDR level cache & safe fallback
-- [ ] Optional per-monitor Gamma Ramp software dimming fallback (off by default)
-- [ ] Fix `events.rs` top-level hidden window for `WM_DISPLAYCHANGE` + `WM_POWERBROADCAST` + Modern Standby `GUID_CONSOLE_DISPLAY_STATE`
-- [ ] Fix idle-dimming restore condition (`idle_ms < threshold_ms` + fast 500 ms restore poll while dimmed)
-- [ ] Harden `WH_MOUSE_LL` taskbar wheel (`WindowFromPoint` + `GetAncestor(GA_ROOT)`, async channel, unregister when disabled)
-- [ ] Add `tauri-plugin-single-instance` (prevent duplicate instances, prepare CLI arg forwarding)
-- [ ] Enhanced hotkeys (per-monitor / linked / all / set / offset / VCP / profile) + independent focusless OSD window (`WS_EX_NOACTIVATE` + `SHQueryUserNotificationState` fullscreen silence)
+- [x] `QueryDisplayConfig` EDID real model names + stable `monitorDevicePath` IDs (drop mutable `\\.\DISPLAYx`)
+- [x] Per-monitor isolated worker threads + cached `PHYSICAL_MONITOR` handles (auto-recreate on error) + EEPROM write dedup
+- [x] Use parsed MCCS capabilities for VCP availability & actual `0x60` ports; bidirectional `max` scaling for contrast/volume
+- [x] HDR SDR white-level control (`GET_SDR_WHITE_LEVEL = 11` / `DisplayConfigSetDeviceInfo(-18)`) with independent SDR/HDR level cache & safe fallback
+- [x] Optional per-monitor Gamma Ramp software dimming fallback (off by default)
+- [x] Fix `events.rs` top-level hidden window for `WM_DISPLAYCHANGE` + `WM_POWERBROADCAST` + Modern Standby `GUID_CONSOLE_DISPLAY_STATE`
+- [x] Fix idle-dimming restore condition (`idle_ms < threshold_ms` + fast 500 ms restore poll while dimmed)
+- [x] Harden `WH_MOUSE_LL` taskbar wheel (`WindowFromPoint` + `GetAncestor(GA_ROOT)`, async channel, unregister when disabled)
+- [x] Add `tauri-plugin-single-instance` (prevent duplicate instances, prepare CLI arg forwarding)
+- [x] Enhanced hotkeys (per-monitor / linked / all / set / offset / VCP / toggle link / power off) + independent focusless OSD window (`WS_EX_NOACTIVATE` + `SHQueryUserNotificationState` fullscreen silence)
 
 ### M2 — Win11 Fluent Flyout, Tray UX & Bilingual i18n (`v0.2.0-m2`)
 - [ ] Align flyout visual language with Twinkle Tray Win11 Fluent (system Accent color, dark/light sync, Acrylic tint sync, smooth animations)
@@ -47,24 +47,24 @@ Target: **Route C · Tier 2** (~98% functional & UX parity with MIT-licensed `xa
 
 ## Feature Parity Matrix (Twinkle Tray v1.17.x vs Twinkle RS)
 
-| Feature | Twinkle Tray | M0 | Target |
+| Feature | Twinkle Tray | M1 Status | Target |
 | :--- | :---: | :---: | :---: |
-| DDC/CI Brightness (`0x10`) | Yes | Yes (basic) | M1 (hardened) |
-| WMI Internal Laptop Panel | Yes | Yes (basic) | M1 (dedup/primary fix) |
-| EDID Model Name & Stable ID | Yes | Planned | M1 |
-| MCCS Capabilities Auto-Discovery | Yes | Parser + Probe | M1 (runtime UI) |
-| Contrast / Volume / Input / Power VCP | Yes | Partial | M1/M2 |
-| HDR SDR White-Level Slider | Yes | Planned | M1 (dual cache) |
-| Optional Gamma Software Dimming | Yes | Planned | M1 |
-| Per-Monitor Isolated Queue & Write Dedup | Yes | Single-thread | M1 |
-| Hot-Plug / Modern Standby Resume | Yes | Buggy (`HWND_MESSAGE`) | M1 |
-| Idle Dimming & Restore | Yes | Buggy (`< 2s` poll) | M1 |
-| Taskbar Scroll Wheel (occlusion-safe) | Yes | Partial | M1 |
-| Global Hotkeys & Focusless OSD | Yes | Hotkeys only | M1 |
+| DDC/CI Brightness (`0x10`) | Yes | **Hardened** | M1 |
+| WMI Internal Laptop Panel | Yes | **Dedup + Primary Fix** | M1 |
+| EDID Model Name & Stable ID | Yes | **Done (`DisplayConfig`)** | M1 |
+| MCCS Capabilities Auto-Discovery | Yes | **Runtime Discovery** | M1 (UI M2) |
+| Contrast / Volume / Input / Power VCP | Yes | **Scaled + Masked** | M2 UI |
+| HDR SDR White-Level Slider | Yes | **Done (dual cache)** | M1 |
+| Optional Gamma Software Dimming | Yes | **Done (off by default)** | M1 |
+| Per-Monitor Isolated Queue & Write Dedup | Yes | **Done (unit tested)** | M1 |
+| Hot-Plug / Modern Standby Resume | Yes | **Done (top-level + S0ix)** | M1 |
+| Idle Dimming & Restore | Yes | **Done (500ms wake poll)** | M1 |
+| Taskbar Scroll Wheel (occlusion-safe) | Yes | **Done (on-demand hook)** | M1 |
+| Global Hotkeys & Focusless OSD | Yes | **Done (`NOACTIVATE` + FS silence)** | M1 |
 | Win11 Fluent Flyout + Accent + i18n | Yes | Basic EN | M2 |
 | Multi-Point Calibration Curve | Yes | Remap only | M3 |
 | Time Adjustments & Sunrise/Sunset | Yes | Minute rules | M3 |
 | Custom VCP Codes & Safe Mode | Yes | Planned | M3 |
 | Per-App Profiles & Tray Presets | Yes | Planned | M4 |
-| Single-Instance + CLI Control | Yes | Planned | M1/M4 |
+| Single-Instance + CLI Control | Yes | **Single-instance ready** | M4 CLI |
 | Portable Mode | Yes | Planned | M4 |

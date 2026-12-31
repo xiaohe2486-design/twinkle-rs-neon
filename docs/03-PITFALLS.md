@@ -12,12 +12,12 @@ Track hard-won traps and audited edge cases so they are never reintroduced.
 
 | # | Area | Problem Found in Baseline | Fix Target |
 | :--- | :--- | :--- | :--- |
-| B1 | `events.rs:168-181` | `HWND_MESSAGE` message-only window never receives broadcast `WM_DISPLAYCHANGE` / `WM_POWERBROADCAST`. Also lacks Modern Standby `GUID_CONSOLE_DISPLAY_STATE`. | M1 |
-| B2 | `lib.rs:157,185` | Idle loop sleeps 5s while restore checks `idle_ms < 2_000`, leaving screens stuck dimmed after user moves mouse briefly. | M1 |
+| B1 | `events.rs:168-181` | `HWND_MESSAGE` message-only window never receives broadcast `WM_DISPLAYCHANGE` / `WM_POWERBROADCAST`. Also lacks Modern Standby `GUID_CONSOLE_DISPLAY_STATE`. | **M1 (fixed)** |
+| B2 | `lib.rs:157,185` | Idle loop sleeps 5s while restore checks `idle_ms < 2_000`, leaving screens stuck dimmed after user moves mouse briefly. | **M1 (fixed)** |
 | B3 | `lib.rs` / `ddc.rs` / `queue.rs` | `tracing::debug!` / `tracing::warn!` had no subscriber initialized, silently dropping all DDC/WMI errors. Log file also grew unbounded. | **M0 (fixed)** |
-| B4 | `events.rs:82-145` | `WH_MOUSE_LL` checks only `FindWindowW`+`PtInRect` (ignores fullscreen occlusion, finds only one secondary taskbar), stays installed when disabled, and calls `app.emit` under hook risk. | M1 |
-| B5 | `queue.rs` & `ddc.rs` | Single global writer thread lets one slow monitor block WMI/other displays; every write re-enumerates all `PHYSICAL_MONITOR` handles; contrast/volume not scaled by hardware `max`; `input_source` lacks `& 0xFF` mask; IDs depend on mutable `\\.\DISPLAYx`. | M1 |
-| B6 | `commands.rs:32-48` | `min_remap`/`max_remap` writes remapped value back into `mon.brightness`, causing slider bounce & double-remapping; Link All/hotkeys/wheel/scheduler bypass remap & `hidden`. | M2 |
+| B4 | `events.rs:82-145` | `WH_MOUSE_LL` checks only `FindWindowW`+`PtInRect` (ignores fullscreen occlusion, finds only one secondary taskbar), stays installed when disabled, and calls `app.emit` under hook risk. | **M1 (fixed)** |
+| B5 | `queue.rs` & `ddc.rs` | Single global writer thread lets one slow monitor block WMI/other displays; every write re-enumerates all `PHYSICAL_MONITOR` handles; contrast/volume not scaled by hardware `max`; `input_source` lacks `& 0xFF` mask; IDs depend on mutable `\\.\DISPLAYx`. | **M1 (fixed)** |
+| B6 | `commands.rs:32-48` | `min_remap`/`max_remap` writes remapped value back into `mon.brightness`, causing slider bounce & double-remapping; Link All/hotkeys/wheel/scheduler bypass remap & `hidden`. | M2 (`hidden` filtered in M1) |
 | B7 | `tray.rs` & `lib.rs` | Blur-then-click race prevents clicking tray icon to close open flyout; `position_flyout_near_taskbar` hardcodes `primary_monitor()`, `56*scale`, and `.max(0)`; tray `Refresh` blocks UI thread; Acrylic tint `#181818` & thumb border `#2b2b2b` ignore light theme. | M2 |
 | B8 | `commands.rs:152` | Synchronous `open_settings_window` creates WebView2 window inside sync Tauri command (deadlock risk on Windows). | M3 |
 | B9 | `SettingsPanel.tsx` | Custom name calls `.trim()` on every keystroke (blocks spaces); hotkey input calls `saveConfig` + re-registers global hotkeys per keystroke; hotkey row lacks `monitor_id` picker; VCP `Off` button lacks confirmation. | M2 / M3 |
