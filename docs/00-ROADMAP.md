@@ -40,14 +40,14 @@ Target: **Route C · Tier 2** (~98% functional & UX parity with MIT-licensed `xa
 - [x] Fix Settings form UX bugs (name `.trim()` on blur, hotkey commit on save/record instead of per-keystroke)
 
 ### M4 — App Profiles, CLI Parity, Portable Mode & Polish (`v0.2.0-rc1`)
-- [ ] Per-app brightness profiles via on-demand `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` (zero hook overhead when empty)
-- [ ] CLI parity via `tauri-plugin-single-instance`: `--List`, `--MonitorNum`, `--MonitorID`, `--All`, `--Set`, `--Offset`, `--VCP`, `--Overlay`, `--Panel`
-- [ ] Portable mode (detect sibling `portable/` folder or `.portable` marker)
-- [ ] Final binary size & idle memory audit + release prep
+- [x] Per-app brightness profiles via on-demand `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` (zero hook overhead when empty)
+- [x] CLI parity via `tauri-plugin-single-instance`: `--List`, `--MonitorNum`, `--MonitorID`, `--All`, `--Set`, `--Offset`, `--VCP`, `--Overlay`, `--Panel`
+- [x] Portable mode (detect sibling `portable/` folder or `.portable` marker)
+- [x] Final binary size & idle memory audit + release prep
 
 ## Feature Parity Matrix (Twinkle Tray v1.17.x vs Twinkle RS)
 
-| Feature | Twinkle Tray | M3 Status | Target |
+| Feature | Twinkle Tray | M4 / RC1 Status | Target |
 | :--- | :---: | :---: | :---: |
 | DDC/CI Brightness (`0x10`) | Yes | **Hardened** | M1 |
 | WMI Internal Laptop Panel | Yes | **Dedup + Primary Fix** | M1 |
@@ -65,6 +65,6 @@ Target: **Route C · Tier 2** (~98% functional & UX parity with MIT-licensed `xa
 | Multi-Point Calibration Curve | Yes | **Done (SVG + zero-bounce)** | M3 |
 | Time Adjustments & Sunrise/Sunset | Yes | **Done (NOAA + smooth fade)** | M3 |
 | Custom VCP Codes & Safe Mode | Yes | **Done (CRUD + Tester + `--safe-mode`)** | M3 |
-| Per-App Profiles & Tray Presets | Yes | Planned | M4 |
-| Single-Instance + CLI Control | Yes | **Single-instance ready** | M4 CLI |
-| Portable Mode | Yes | Planned | M4 |
+| Per-App Profiles & Tray Presets | Yes | **Done (on-demand Hook + Presets)** | M4 |
+| Single-Instance + CLI Control | Yes | **Done (standalone + forwarded)** | M4 |
+| Portable Mode | Yes | **Done (`portable/` & `.portable`)** | M4 |

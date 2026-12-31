@@ -1,5 +1,14 @@
 # Changelog
 
+## `v0.2.0-rc1` — 2026-12-31
+- Added Portable Mode detection (`crates/twinkle-config/src/store.rs`): checks sibling `portable/` folder first, then `.portable` marker file, routing both `config.json` and `twinkle-rs.log` into the portable directory; exposed live `portable_mode` in Diagnostics UI.
+- Added Per-App Brightness Profiles (`crates/twinkle-config/src/app_profiles.rs`, `crates/twinkle-core/src/events.rs`, `src-tauri/src/lib.rs`, `ui/src/components/SettingsPanel.tsx`): on-demand `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` (strictly zero hook overhead when rule list is empty or Safe Mode is active), self-process exclusion (`twinkle-rs.exe`), A→B→unprofiled original baseline restoration, and visible running-app picker (`list_running_apps`).
+- Added Twinkle Tray-compatible CLI parser & executor (`crates/twinkle-config/src/cli.rs`, `src-tauri/src/cli.rs`): supports `--List`, `--MonitorNum`, `--MonitorID`, `--All`, `--Set`, `--Offset` (including negative deltas), `--VCP` (hex/decimal `:` `,` or 2-arg), `--Overlay`, `--Panel`, `--minimized`/`-m`, `--safe-mode`, and `--help`/`-h` via both standalone execution (`AttachConsole(ATTACH_PARENT_PROCESS)`) and `tauri-plugin-single-instance` argument forwarding.
+- Added tray Quick Presets submenu (`100%`, `75%`, `50%`, `25%`, `0%`) and Display Standby action in `src-tauri/src/tray.rs` with bilingual `en-US`/`zh-CN` labels.
+- Polished `SettingsPanel.tsx` to sync `calibration_curve` endpoints and monotonic bounds when `min_remap`/`max_remap` change numerically and fixed `max_remap = 0` input handling.
+- Bumped workspace and Tauri bundle version to `0.2.0`.
+- **Verified**: UI `tsc` + `vite build` pass (1.36 s, 211.32 kB JS / 14.77 kB CSS); Linux Clippy 0 warnings; Linux unit tests **55/55** (`twinkle-config` 29/29, `twinkle-core` 26/26); Windows MSVC workspace Clippy (`--all-targets`) 0 warnings; final MSVC release artifacts in `dist-artifacts/` (`twinkle-rs.exe` **6.19 MiB** / 6,489,600 B, `probe.exe` **360.5 KiB** / 369,152 B, `Twinkle RS_0.2.0_x64-setup.exe` **1.85 MiB** / 1,943,803 B); `llvm-readobj --coff-imports` verified pure UCRT (`api-ms-win-crt-*`) with **zero** MinGW DLLs.
+
 ## `v0.2.0-m3` — 2026-12-31
 - Extended `crates/twinkle-config/` with `CurvePoint`, `ScheduleTrigger`, `SolarLocationConfig`, `CustomVcpCode`, Safe Mode & DDC timing settings, per-monitor SDR/Gamma overrides, and legacy JSON deserialization defaults.
 - Added multi-point monotonic calibration curve interpolation/inversion (`effective_curve`, `is_identity_curve`, `logical_to_hardware_curve`, `hardware_to_logical_curve`) to `remap.rs` with zero-bounce unification across `src-tauri/src/brightness.rs`.
