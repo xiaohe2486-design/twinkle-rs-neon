@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter, Manager, PhysicalSize, State, WebviewUrl, WebviewWindowBuilder};
 use twinkle_config::{autostart, store, AppConfig};
 use twinkle_core::{MonitorInfo, VcpCode, COMMON_INPUT_SOURCES};
@@ -7,13 +6,13 @@ use twinkle_core::{MonitorInfo, VcpCode, COMMON_INPUT_SOURCES};
 use crate::hotkeys;
 use crate::AppState;
 
-/// Returns all discovered monitors enriched with user preferences (custom name, order, hidden).
+/// Returns all discovered monitors from the non-blocking cache.
 #[tauri::command]
 pub fn list_monitors(state: State<'_, AppState>) -> Vec<MonitorInfo> {
     state.manager.list_cached()
 }
 
-/// Forces a fresh WMI + DDC/CI hardware scan and notifies all windows.
+/// Forces a fresh CCD + WMI + DDC/CI hardware scan and notifies all windows.
 #[tauri::command]
 pub fn refresh_monitors(app: AppHandle, state: State<'_, AppState>) -> Vec<MonitorInfo> {
     let list = state.manager.refresh();
@@ -49,6 +48,22 @@ pub fn set_brightness(
     Ok(applied)
 }
 
+/// Explicitly sets Windows SDR content white level (0..=100%) on an HDR display.
+#[tauri::command]
+pub fn set_sdr_brightness(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    monitor_id: String,
+    brightness: u32,
+) -> Result<u32, String> {
+    let applied = state
+        .manager
+        .set_sdr_brightness(&monitor_id, brightness.min(100))
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("monitors-updated", state.manager.list_cached());
+    Ok(applied)
+}
+
 /// Sets brightness across all visible monitors (Link all displays).
 #[tauri::command]
 pub fn set_all_brightness(
@@ -56,7 +71,13 @@ pub fn set_all_brightness(
     state: State<'_, AppState>,
     brightness: u32,
 ) -> Vec<(String, u32)> {
-    let updated = state.manager.set_all_brightness(brightness.min(100));
+    let hidden = {
+        let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
+        crate::hidden_monitor_ids(&cfg)
+    };
+    let updated = state
+        .manager
+        .set_all_brightness_filtered(brightness.min(100), &hidden);
     let _ = app.emit("monitors-updated", state.manager.list_cached());
     updated
 }
@@ -97,26 +118,36 @@ pub fn get_config(state: State<'_, AppState>) -> AppConfig {
         .unwrap_or_default()
 }
 
-/// Persists updated configuration, rebinds global hotkeys, and syncs autostart & taskbar wheel flag.
+/// Persists updated configuration, rebinds hotkeys, and syncs live backend flags.
 #[tauri::command]
 pub fn save_config(
     app: AppHandle,
     state: State<'_, AppState>,
     config: AppConfig,
 ) -> Result<AppConfig, String> {
-    let prev_autostart = state
+    let (prev_autostart, prev_gamma) = state
         .config
         .read()
-        .map(|c| c.autostart)
-        .unwrap_or(false);
+        .map(|c| (c.autostart, c.gamma_fallback_enabled))
+        .unwrap_or((false, false));
 
     if config.autostart != prev_autostart {
         autostart::set_autostart(config.autostart).map_err(|e| e.to_string())?;
     }
 
+    state.manager.set_debounce_ms(config.debounce_ms);
     state
-        .taskbar_wheel_enabled
-        .store(config.taskbar_wheel_enabled, Ordering::Relaxed);
+        .manager
+        .set_sdr_replaces_primary(config.sdr_replaces_primary);
+    state
+        .manager
+        .set_gamma_fallback_enabled(config.gamma_fallback_enabled);
+
+    if let Ok(guard) = state.event_handle.lock() {
+        if let Some(handle) = guard.as_ref() {
+            handle.set_taskbar_wheel_enabled(config.taskbar_wheel_enabled);
+        }
+    }
 
     store::save_config(&config).map_err(|e| e.to_string())?;
 
@@ -126,6 +157,15 @@ pub fn save_config(
 
     if let Err(e) = hotkeys::reload_hotkeys(&app, &config.hotkeys) {
         tracing::warn!("Some hotkeys failed to register: {e}");
+    }
+
+    if config.gamma_fallback_enabled != prev_gamma {
+        let m = state.manager.clone();
+        let a = app.clone();
+        std::thread::spawn(move || {
+            let list = m.refresh();
+            let _ = a.emit("monitors-updated", &list);
+        });
     }
 
     let _ = app.emit("config-updated", &config);
@@ -156,14 +196,18 @@ pub fn open_settings_window(app: AppHandle) -> Result<(), String> {
         return Ok(());
     }
 
-    let win = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App("index.html#/settings".into()))
-        .title("Twinkle RS — Settings")
-        .inner_size(720.0, 540.0)
-        .min_inner_size(600.0, 440.0)
-        .resizable(true)
-        .center()
-        .build()
-        .map_err(|e| e.to_string())?;
+    let win = WebviewWindowBuilder::new(
+        &app,
+        "settings",
+        WebviewUrl::App("index.html#/settings".into()),
+    )
+    .title("Twinkle RS — Settings")
+    .inner_size(720.0, 540.0)
+    .min_inner_size(600.0, 440.0)
+    .resizable(true)
+    .center()
+    .build()
+    .map_err(|e| e.to_string())?;
 
     let _ = win.show();
     let _ = win.set_focus();
@@ -172,5 +216,8 @@ pub fn open_settings_window(app: AppHandle) -> Result<(), String> {
 
 /// Helper to build a map of monitor_id -> brightness for idle restore.
 pub fn snapshot_brightness(monitors: &[MonitorInfo]) -> HashMap<String, u32> {
-    monitors.iter().map(|m| (m.id.clone(), m.brightness)).collect()
+    monitors
+        .iter()
+        .map(|m| (m.id.clone(), m.brightness))
+        .collect()
 }

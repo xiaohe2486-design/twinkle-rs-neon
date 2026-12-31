@@ -26,7 +26,15 @@ export const MonitorSlider: React.FC<Props> = ({
         </span>
         <div className="monitor-meta">
           <span className="badge">
-            {monitor.backend === "wmi" ? "Internal" : "DDC/CI"}
+            {monitor.backend === "wmi"
+              ? "Internal"
+              : monitor.backend === "sdr_white_level"
+                ? "HDR/SDR"
+                : monitor.backend === "gamma"
+                  ? "Gamma"
+                  : monitor.hdr_enabled
+                    ? "DDC · HDR"
+                    : "DDC/CI"}
           </span>
           {monitor.backend === "ddc_ci" && (
             <button

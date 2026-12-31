@@ -1,4 +1,4 @@
-export type MonitorBackend = "ddc_ci" | "wmi";
+export type MonitorBackend = "ddc_ci" | "wmi" | "sdr_white_level" | "gamma";
 
 export type VcpCode =
   | "brightness"
@@ -15,13 +15,38 @@ export interface MonitorInfo {
   min_brightness: number;
   max_brightness: number;
   contrast: number | null;
+  max_contrast: number;
   volume: number | null;
+  max_volume: number;
   input_source: number | null;
+  supported_inputs: number[];
   is_primary: boolean;
   controllable: boolean;
+  gdi_device_name: string | null;
+  hdr_supported: boolean;
+  hdr_enabled: boolean;
+  sdr_brightness: number | null;
+  adapter_luid_low: number | null;
+  adapter_luid_high: number | null;
+  target_id: number | null;
 }
 
 export type ThemeMode = "system" | "dark" | "light";
+
+export type OsdPosition =
+  | "top_left"
+  | "top_center"
+  | "top_right"
+  | "bottom_left"
+  | "bottom_center"
+  | "bottom_right";
+
+export interface OsdConfig {
+  enabled: boolean;
+  hide_in_fullscreen: boolean;
+  duration_ms: number;
+  position: OsdPosition;
+}
 
 export interface IdleDimmingConfig {
   enabled: boolean;
@@ -49,7 +74,9 @@ export type HotkeyAction =
   | "increase_brightness"
   | "decrease_brightness"
   | "set_brightness"
-  | "switch_input_source";
+  | "switch_input_source"
+  | "toggle_link_all"
+  | "power_off";
 
 export interface HotkeyBinding {
   id: string;
@@ -66,8 +93,24 @@ export interface AppConfig {
   scroll_step: number;
   taskbar_wheel_enabled: boolean;
   autostart: boolean;
+  sdr_replaces_primary: boolean;
+  gamma_fallback_enabled: boolean;
+  osd: OsdConfig;
   idle_dimming: IdleDimmingConfig;
   monitors: Record<string, MonitorPreference>;
   time_adjustments: TimeAdjustmentRule[];
   hotkeys: HotkeyBinding[];
+}
+
+export interface OsdItem {
+  id: string;
+  name: string;
+  brightness: number;
+  backend: MonitorBackend;
+  hdr_enabled: boolean;
+}
+
+export interface OsdPayload {
+  items: OsdItem[];
+  notice: string | null;
 }

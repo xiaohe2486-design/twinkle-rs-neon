@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capabilities for Twinkle RS flyout and settings windows",
-  "windows": ["main", "settings"],
+  "windows": ["main", "settings", "osd"],
   "permissions": [
     "core:default",
     "core:window:allow-hide",

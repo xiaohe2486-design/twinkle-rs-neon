@@ -28,6 +28,40 @@ pub enum ThemeMode {
     Light,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OsdPosition {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    BottomLeft,
+    #[default]
+    BottomCenter,
+    BottomRight,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OsdConfig {
+    pub enabled: bool,
+    /// Suppress OSD popup while an exclusive fullscreen game or presentation is active.
+    pub hide_in_fullscreen: bool,
+    /// Display duration in milliseconds (`400..=6000`).
+    pub duration_ms: u64,
+    pub position: OsdPosition,
+}
+
+impl Default for OsdConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hide_in_fullscreen: true,
+            duration_ms: 1800,
+            position: OsdPosition::BottomCenter,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct IdleDimmingConfig {
@@ -91,6 +125,8 @@ pub enum HotkeyAction {
     DecreaseBrightness,
     SetBrightness,
     SwitchInputSource,
+    ToggleLinkAll,
+    PowerOff,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,7 +135,7 @@ pub struct HotkeyBinding {
     /// Accelerator string understood by Tauri global-shortcut, e.g. "Ctrl+Alt+Up".
     pub accelerator: String,
     pub action: HotkeyAction,
-    /// `None` targets all displays; `Some(id)` targets one display.
+    /// `None` targets all visible displays; `Some(id)` targets one display.
     pub monitor_id: Option<String>,
     /// Step size (for increase/decrease), target level (for set), or VCP input code (for switch).
     pub value: i32,
@@ -114,6 +150,9 @@ pub struct AppConfig {
     pub scroll_step: u32,
     pub taskbar_wheel_enabled: bool,
     pub autostart: bool,
+    pub sdr_replaces_primary: bool,
+    pub gamma_fallback_enabled: bool,
+    pub osd: OsdConfig,
     pub idle_dimming: IdleDimmingConfig,
     pub monitors: HashMap<String, MonitorPreference>,
     pub time_adjustments: Vec<TimeAdjustmentRule>,
@@ -129,6 +168,9 @@ impl Default for AppConfig {
             scroll_step: 5,
             taskbar_wheel_enabled: true,
             autostart: false,
+            sdr_replaces_primary: true,
+            gamma_fallback_enabled: false,
+            osd: OsdConfig::default(),
             idle_dimming: IdleDimmingConfig::default(),
             monitors: HashMap::new(),
             time_adjustments: vec![
@@ -164,5 +206,24 @@ impl Default for AppConfig {
                 },
             ],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_config_json_deserializes_with_m1_defaults() {
+        let legacy = r#"{"theme":"dark","debounce_ms":80,"scroll_step":4}"#;
+        let cfg: AppConfig = serde_json::from_str(legacy).unwrap();
+        assert_eq!(cfg.theme, ThemeMode::Dark);
+        assert_eq!(cfg.debounce_ms, 80);
+        assert_eq!(cfg.scroll_step, 4);
+        assert!(cfg.osd.enabled);
+        assert!(cfg.osd.hide_in_fullscreen);
+        assert_eq!(cfg.osd.position, OsdPosition::BottomCenter);
+        assert!(cfg.sdr_replaces_primary);
+        assert!(!cfg.gamma_fallback_enabled);
     }
 }

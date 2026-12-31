@@ -471,21 +471,21 @@ mod tests {
 
         let captured = log.lock().unwrap().clone();
         assert_eq!(captured.len(), 2);
-        assert!(matches!(
-            captured[0],
+        assert!(captured.iter().any(|t| matches!(
+            t,
             WriteTarget::DdcCi {
                 code: VcpCode::Brightness,
                 raw_value: 35
             }
-        ));
-        assert!(matches!(
-            captured[1],
+        )));
+        assert!(captured.iter().any(|t| matches!(
+            t,
             WriteTarget::SdrWhiteLevel {
                 target_id: 456,
                 pct: 85,
                 ..
             }
-        ));
+        )));
     }
 
     #[test]

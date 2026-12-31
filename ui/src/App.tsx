@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api } from "./api";
 import { FlyoutPanel } from "./components/FlyoutPanel";
+import { OsdOverlay } from "./components/OsdOverlay";
 import { SettingsPanel } from "./components/SettingsPanel";
 import type { AppConfig, MonitorInfo } from "./types";
 
@@ -11,6 +12,14 @@ const DEFAULT_CONFIG: AppConfig = {
   scroll_step: 5,
   taskbar_wheel_enabled: true,
   autostart: false,
+  sdr_replaces_primary: true,
+  gamma_fallback_enabled: false,
+  osd: {
+    enabled: true,
+    hide_in_fullscreen: true,
+    duration_ms: 1800,
+    position: "bottom_center",
+  },
   idle_dimming: { enabled: false, idle_minutes: 10, dim_level: 10 },
   monitors: {},
   time_adjustments: [],
@@ -20,9 +29,15 @@ const DEFAULT_CONFIG: AppConfig = {
 export const App: React.FC = () => {
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
   const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
-  const isSettings = window.location.hash.startsWith("#/settings");
+  const hash = window.location.hash;
+  const isSettings = hash.startsWith("#/settings");
+  const isOsd = hash.startsWith("#/osd");
 
   useEffect(() => {
+    if (isOsd) {
+      return;
+    }
+
     api.listMonitors().then(setMonitors).catch(() => {});
     api.getConfig().then(setConfig).catch(() => {});
 
@@ -40,7 +55,7 @@ export const App: React.FC = () => {
       unlistenMonitors?.();
       unlistenConfig?.();
     };
-  }, []);
+  }, [isOsd]);
 
   useEffect(() => {
     if (config.theme === "system") {
@@ -49,6 +64,10 @@ export const App: React.FC = () => {
       document.documentElement.setAttribute("data-theme", config.theme);
     }
   }, [config.theme]);
+
+  if (isOsd) {
+    return <OsdOverlay />;
+  }
 
   if (isSettings) {
     return (
