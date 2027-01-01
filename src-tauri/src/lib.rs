@@ -38,6 +38,7 @@ pub struct AppState {
     pub refresh_in_flight: Arc<AtomicBool>,
     pub fade_generation: Arc<AtomicU64>,
     pub app_profiles: Mutex<AppProfileEngine>,
+    pub hotkey_warnings: Mutex<Vec<String>>,
 }
 
 struct InFlightGuard(Arc<AtomicBool>);
@@ -189,6 +190,7 @@ pub fn run() {
         refresh_in_flight: Arc::new(AtomicBool::new(false)),
         fade_generation: Arc::new(AtomicU64::new(0)),
         app_profiles: Mutex::new(AppProfileEngine::new()),
+        hotkey_warnings: Mutex::new(Vec::new()),
     };
 
     let startup_cli_setup = startup_cli.clone();
@@ -229,6 +231,8 @@ pub fn run() {
             commands::get_monitor_capabilities,
             commands::get_solar_preview,
             commands::test_osd,
+            commands::get_osd_payload,
+            commands::get_hotkey_warnings,
             commands::get_diagnostics,
             commands::list_running_apps,
             commands::read_log_tail,
@@ -253,11 +257,13 @@ pub fn run() {
                 initial_config.use_acrylic,
             );
 
-            // Idempotently ensure existing HKCU autostart entries include `--minimized`.
-            if initial_config.autostart && !standalone_cli_exit {
+            // Idempotently ensure existing HKCU autostart entries include `--minimized` (release builds only).
+            if !cfg!(debug_assertions) && initial_config.autostart && !standalone_cli_exit {
                 if let Err(e) = autostart::set_autostart(true) {
                     warn!("Failed to sync autostart entry with --minimized: {e}");
                 }
+            } else if cfg!(debug_assertions) && initial_config.autostart && !standalone_cli_exit {
+                tracing::debug!("Skipping passive autostart registry sync in debug build.");
             }
 
             if start_minimized {
@@ -290,7 +296,13 @@ pub fn run() {
                         };
                         std::thread::sleep(Duration::from_millis(wait_ms));
                         st.manager.shutdown();
-                        cli_app.exit(0);
+                        let exit_app = cli_app.clone();
+                        let _ = cli_app.run_on_main_thread(move || {
+                            for (_, win) in exit_app.webview_windows() {
+                                let _ = win.destroy();
+                            }
+                            exit_app.exit(0);
+                        });
                     })?;
                 return Ok(());
             }
@@ -304,8 +316,12 @@ pub fn run() {
 
             // Register initial global hotkeys (skipped in Safe Mode)
             if !initial_config.safe_mode {
-                if let Err(e) = hotkeys::reload_hotkeys(&app_handle, &initial_config.hotkeys) {
-                    warn!("Initial hotkey registration warning: {e}");
+                let warnings = hotkeys::reload_hotkeys(&app_handle, &initial_config.hotkeys);
+                if !warnings.is_empty() {
+                    warn!("Initial hotkey registration warning: {}", warnings.join("; "));
+                }
+                if let Ok(mut w) = app.state::<AppState>().hotkey_warnings.lock() {
+                    *w = warnings;
                 }
             } else {
                 info!("Safe Mode enabled: hotkeys, hooks, extra VCP, and schedules paused.");

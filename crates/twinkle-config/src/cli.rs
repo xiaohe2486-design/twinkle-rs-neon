@@ -145,8 +145,13 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliOptions, String> {
                     opts.vcp = Some((parse_u8_auto(&first)?, parse_u32_auto(&second)?));
                 }
             }
+            _ if token.starts_with('-') => {
+                return Err(format!(
+                    "unknown option `{token}` (run with --help for usage)"
+                ));
+            }
             _ => {
-                // Ignore unknown positional/OS launcher tokens silently to match desktop behavior.
+                // Ignore non-flag positional tokens passed by OS desktop launchers.
             }
         }
         i += 1;
@@ -246,6 +251,7 @@ mod tests {
         assert!(parse_cli_args(&s(&["app", "--MonitorNum", "0"])).is_err());
         assert!(parse_cli_args(&s(&["app", "--Set", "abc"])).is_err());
         assert!(parse_cli_args(&s(&["app", "--VCP", "0x60"])).is_err());
+        assert!(parse_cli_args(&s(&["app", "--invalid-flag"])).is_err());
     }
 
     #[test]

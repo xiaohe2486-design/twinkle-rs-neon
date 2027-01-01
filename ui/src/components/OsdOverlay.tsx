@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { api } from "../api";
 import type { OsdPayload } from "../types";
 
 export const OsdOverlay: React.FC = () => {
@@ -7,15 +8,32 @@ export const OsdOverlay: React.FC = () => {
   const [seq, setSeq] = useState(0);
 
   useEffect(() => {
+    let mounted = true;
     let unlisten: (() => void) | undefined;
     listen<OsdPayload>("osd-update", (e) => {
+      if (!mounted) return;
       setPayload(e.payload);
       setSeq((s) => s + 1);
     }).then((fn) => {
-      unlisten = fn;
+      if (mounted) {
+        unlisten = fn;
+      } else {
+        fn();
+      }
     });
 
+    api
+      .getOsdPayload()
+      .then((initial) => {
+        if (mounted && initial) {
+          setPayload(initial);
+          setSeq((s) => s + 1);
+        }
+      })
+      .catch(() => {});
+
     return () => {
+      mounted = false;
       unlisten?.();
     };
   }, []);

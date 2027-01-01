@@ -190,6 +190,7 @@ const EN_US = {
   hotkeyUnset: "Unset",
   hotkeyRecordHint: "Click to record shortcut (Esc cancels, Backspace clears)",
   hotkeyEditManual: "Edit accelerator text",
+  hotkeyConflictTitle: "Some global hotkeys could not be registered (possibly used by another app):",
   testOsd: "Test OSD",
 
   // Settings: Diagnostics & Logs
@@ -413,6 +414,7 @@ const ZH_CN: Record<I18nKey, string> = {
   hotkeyUnset: "未设置",
   hotkeyRecordHint: "点击录制快捷键（Esc 取消，Backspace 清除）",
   hotkeyEditManual: "手动编辑快捷键文本",
+  hotkeyConflictTitle: "部分全局快捷键注册失败（可能已被其他程序占用）：",
   testOsd: "测试 OSD",
 
   // Settings: Diagnostics & Logs

@@ -186,6 +186,22 @@ pub fn test_osd(app: AppHandle, state: State<'_, AppState>) -> Result<(), String
     Ok(())
 }
 
+/// Returns the latest active OSD payload so a newly mounted OSD webview can avoid first-show races.
+#[tauri::command]
+pub fn get_osd_payload(state: State<'_, AppState>) -> Option<crate::osd::OsdPayload> {
+    state.osd.latest_payload()
+}
+
+/// Returns any global hotkey registration warnings from startup or the latest hotkey save.
+#[tauri::command]
+pub fn get_hotkey_warnings(state: State<'_, AppState>) -> Vec<String> {
+    state
+        .hotkey_warnings
+        .lock()
+        .map(|w| w.clone())
+        .unwrap_or_default()
+}
+
 /// Returns runtime diagnostic metadata (paths, mode, version, monitor count).
 #[tauri::command]
 pub fn get_diagnostics(state: State<'_, AppState>) -> DiagnosticsInfo {
@@ -301,6 +317,7 @@ pub fn save_config(
         prev_gamma,
         prev_gamma_ov,
         prev_safe_mode,
+        prev_hotkeys,
         prev_theme,
         prev_ui_style,
         prev_use_acrylic,
@@ -322,6 +339,7 @@ pub fn save_config(
                 c.gamma_fallback_enabled,
                 gamma_ov,
                 c.safe_mode,
+                c.hotkeys.clone(),
                 c.theme,
                 c.ui_style,
                 c.use_acrylic,
@@ -371,10 +389,19 @@ pub fn save_config(
         *guard = config.clone();
     }
 
-    if config.safe_mode {
-        let _ = hotkeys::reload_hotkeys(&app, &[]);
-    } else if let Err(e) = hotkeys::reload_hotkeys(&app, &config.hotkeys) {
-        tracing::warn!("Some hotkeys failed to register: {e}");
+    if config.safe_mode != prev_safe_mode || config.hotkeys != prev_hotkeys {
+        let warnings = if config.safe_mode {
+            hotkeys::reload_hotkeys(&app, &[])
+        } else {
+            hotkeys::reload_hotkeys(&app, &config.hotkeys)
+        };
+        if !warnings.is_empty() {
+            tracing::warn!("Some hotkeys failed to register: {}", warnings.join("; "));
+        }
+        if let Ok(mut w) = state.hotkey_warnings.lock() {
+            *w = warnings.clone();
+        }
+        let _ = tauri::Emitter::emit(&app, "hotkey-warnings-updated", &warnings);
     }
 
     let next_curves: CurveMap = config

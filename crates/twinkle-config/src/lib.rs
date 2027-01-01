@@ -261,7 +261,7 @@ pub enum HotkeyAction {
     PowerOff,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HotkeyBinding {
     pub id: String,
     /// Accelerator string understood by Tauri global-shortcut, e.g. "Ctrl+Alt+Up".

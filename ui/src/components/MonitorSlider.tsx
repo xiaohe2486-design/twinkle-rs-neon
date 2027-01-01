@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { api } from "../api";
 import { type Locale, t } from "../i18n";
 import type {
   CustomVcpCode,
@@ -216,6 +217,32 @@ export const MonitorSlider: React.FC<Props> = ({
   }, [cancelSignal]);
 
   useEffect(() => () => clearArm(), []);
+
+  useEffect(() => {
+    if (monitor.backend !== "ddc_ci" || customVcpCodes.length === 0) {
+      return;
+    }
+    let cancelled = false;
+    for (const cv of customVcpCodes) {
+      if (cv.code in customValues) continue;
+      api
+        .readVcpRaw(monitor.id, cv.code)
+        .then((res) => {
+          if (cancelled) return;
+          const min = Math.max(0, cv.min_value);
+          const max = Math.max(min + 1, cv.max_value);
+          setCustomValues((prev) =>
+            cv.code in prev
+              ? prev
+              : { ...prev, [cv.code]: clampVal(res.current, min, max) }
+          );
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [monitor.id, monitor.backend, customVcpCodes]);
 
   const handlePowerOffClick = () => {
     if (!powerArmed) {

@@ -306,10 +306,14 @@ body[data-is-win11="true"] .button.btn-danger {
 }
 
 #panel button:not(.button):focus-visible,
-#panel .input--range input:focus-visible {
+#panel .input--range input.val:focus-visible {
   outline: 2px solid var(--tray-text);
   outline-offset: 2px;
   opacity: 1;
+}
+
+#panel .input--range .range:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 2px var(--tray-background), 0 0 0 4px var(--system-accent-color);
 }
 
 .titlebar {
@@ -878,7 +882,7 @@ body[data-focused="false"] .window-titlebar .window-controls-container {
   align-items: center;
   padding: 13px;
   box-sizing: border-box;
-  line-height: 1;
+  line-height: 1.35;
   cursor: pointer;
 }
 
@@ -953,6 +957,10 @@ body[data-is-win11="true"] #sidebar .item {
   border-radius: 6px;
   padding: 9px 10px;
   margin: 2px 0;
+}
+
+body[data-is-win11="true"] #sidebar .item[data-type="debug"] {
+  margin-top: auto;
 }
 
 body[data-is-win11="true"] #sidebar .item::before {
@@ -1665,6 +1673,12 @@ body[data-theme="light"] .caps-box {
   border-radius: 0;
   box-sizing: border-box;
   pointer-events: none;
+}
+
+body[data-theme="light"] .osd-container {
+  background: rgba(242, 242, 242, 0.96);
+  color: #111111;
+  border-color: #cccccc;
 }
 
 body[data-is-win11="true"] .osd-container {

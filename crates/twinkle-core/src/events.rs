@@ -218,6 +218,11 @@ pub fn list_running_window_processes() -> Vec<String> {
     Vec::new()
 }
 
+#[cfg(any(windows, test))]
+fn should_emit_display_wake(prev_state: u8, next_state: u8) -> bool {
+    prev_state != u8::MAX && prev_state != 1 && next_state == 1
+}
+
 /// Spawns a dedicated Win32 listener thread (top-level hidden window for broadcast messages)
 /// plus an async event dispatcher thread. Both `WH_MOUSE_LL` and `EVENT_SYSTEM_FOREGROUND`
 /// hooks are installed strictly on demand (zero hook overhead when disabled).
@@ -227,7 +232,7 @@ pub fn spawn_system_event_listener(
     initial_foreground_enabled: bool,
     callback: Arc<dyn Fn(SystemEvent) + Send + Sync>,
 ) -> SystemEventHandle {
-    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
     use std::sync::{mpsc, OnceLock};
     use std::thread;
     use tracing::warn;
@@ -257,6 +262,7 @@ pub fn spawn_system_event_listener(
         tx: mpsc::Sender<SystemEvent>,
         enable_wheel: Arc<AtomicBool>,
         enable_foreground: Arc<AtomicBool>,
+        last_display_state: AtomicU8,
     }
 
     static HOOK_CTX: OnceLock<GlobalHookCtx> = OnceLock::new();
@@ -270,6 +276,7 @@ pub fn spawn_system_event_listener(
         tx,
         enable_wheel: Arc::clone(&wheel_enabled),
         enable_foreground: Arc::clone(&foreground_enabled),
+        last_display_state: AtomicU8::new(u8::MAX),
     });
 
     // Dedicated dispatch thread keeps wnd_proc, WH_MOUSE_LL, and WinEvent callbacks non-blocking.
@@ -339,12 +346,13 @@ pub fn spawn_system_event_listener(
             }
             WM_POWERBROADCAST if wparam.0 == PBT_POWERSETTINGCHANGE as usize && lparam.0 != 0 => {
                 let setting = &*(lparam.0 as *const POWERBROADCAST_SETTING);
-                if setting.PowerSetting == GUID_CONSOLE_DISPLAY_STATE
-                    && setting.DataLength >= 1
-                    && setting.Data[0] == 1
-                {
+                if setting.PowerSetting == GUID_CONSOLE_DISPLAY_STATE && setting.DataLength >= 1 {
+                    let next = setting.Data[0];
                     if let Some(ctx) = HOOK_CTX.get() {
-                        let _ = ctx.tx.send(SystemEvent::PowerResume);
+                        let prev = ctx.last_display_state.swap(next, Ordering::AcqRel);
+                        if should_emit_display_wake(prev, next) {
+                            let _ = ctx.tx.send(SystemEvent::PowerResume);
+                        }
                     }
                 }
             }
@@ -544,4 +552,18 @@ pub fn spawn_system_event_listener(
     _callback: Arc<dyn Fn(SystemEvent) + Send + Sync>,
 ) -> SystemEventHandle {
     SystemEventHandle {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_wake_ignores_initial_and_duplicate_on_states() {
+        assert!(!should_emit_display_wake(u8::MAX, 1));
+        assert!(!should_emit_display_wake(1, 1));
+        assert!(should_emit_display_wake(0, 1));
+        assert!(should_emit_display_wake(2, 1));
+        assert!(!should_emit_display_wake(1, 0));
+    }
 }

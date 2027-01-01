@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { type I18nKey, type Locale, t } from "../i18n";
 import type {
@@ -117,6 +117,76 @@ const triStateValue = (v: boolean | null): string =>
 const parseTriState = (s: string): boolean | null =>
   s === "on" ? true : s === "off" ? false : null;
 
+interface BufferedNumberInputProps {
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  fallback: number;
+  style?: React.CSSProperties;
+  onCommit: (next: number) => void;
+}
+
+const BufferedNumberInput: React.FC<BufferedNumberInputProps> = ({
+  value,
+  min,
+  max,
+  step,
+  fallback,
+  style,
+  onCommit,
+}) => {
+  const [focused, setFocused] = useState(false);
+  const [draft, setDraft] = useState(String(value));
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(String(value));
+    }
+  }, [value, focused]);
+
+  const commit = () => {
+    setFocused(false);
+    const trimmed = draft.trim();
+    const parsed = Number(trimmed);
+    const next =
+      trimmed !== "" && Number.isFinite(parsed)
+        ? clamp(parsed, min, max)
+        : clamp(fallback, min, max);
+    setDraft(String(next));
+    if (next !== value) {
+      onCommit(next);
+    }
+  };
+
+  return (
+    <input
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      value={focused ? draft : value}
+      style={style}
+      onFocus={() => {
+        setFocused(true);
+        setDraft(String(value));
+      }}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          commit();
+          (e.target as HTMLInputElement).blur();
+        } else if (e.key === "Escape") {
+          setFocused(false);
+          setDraft(String(value));
+          (e.target as HTMLInputElement).blur();
+        }
+      }}
+    />
+  );
+};
+
 export const SettingsPanel: React.FC<Props> = ({
   monitors,
   config,
@@ -149,13 +219,51 @@ export const SettingsPanel: React.FC<Props> = ({
   const [logText, setLogText] = useState<string>("");
   const [copiedLog, setCopiedLog] = useState(false);
   const [capsMap, setCapsMap] = useState<Record<string, string>>({});
+  const [hotkeyWarnings, setHotkeyWarnings] = useState<string[]>([]);
+  const statusTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    api
+      .getHotkeyWarnings()
+      .then((list) => {
+        if (mounted) setHotkeyWarnings(list);
+      })
+      .catch(() => {});
+    let unlisten: (() => void) | undefined;
+    api
+      .onHotkeyWarningsUpdated((list) => {
+        if (mounted) setHotkeyWarnings(list);
+      })
+      .then((fn) => {
+        if (mounted) {
+          unlisten = fn;
+        } else {
+          fn();
+        }
+      });
+    return () => {
+      mounted = false;
+      unlisten?.();
+      if (statusTimerRef.current !== null) {
+        window.clearTimeout(statusTimerRef.current);
+      }
+    };
+  }, []);
 
   const persist = async (next: AppConfig) => {
     onConfigChange(next);
+    if (statusTimerRef.current !== null) {
+      window.clearTimeout(statusTimerRef.current);
+      statusTimerRef.current = null;
+    }
     try {
       await api.saveConfig(next);
       setStatus(t(locale, "statusSaved"));
-      window.setTimeout(() => setStatus(""), 1500);
+      statusTimerRef.current = window.setTimeout(() => {
+        setStatus("");
+        statusTimerRef.current = null;
+      }, 1500);
     } catch (e) {
       setStatus(`${t(locale, "statusErrorPrefix")}: ${String(e)}`);
     }
@@ -586,20 +694,13 @@ export const SettingsPanel: React.FC<Props> = ({
                     title={t(locale, "scrollStepLabel")}
                     description={t(locale, "scrollStepDesc")}
                     input={
-                      <input
-                        type="number"
+                      <BufferedNumberInput
                         min={1}
                         max={25}
+                        fallback={5}
                         value={config.scroll_step}
-                        onChange={(e) =>
-                          persist({
-                            ...config,
-                            scroll_step: clamp(
-                              Number(e.target.value) || 5,
-                              1,
-                              25
-                            ),
-                          })
+                        onCommit={(v) =>
+                          persist({ ...config, scroll_step: v })
                         }
                         style={{ width: 78 }}
                       />
@@ -637,21 +738,17 @@ export const SettingsPanel: React.FC<Props> = ({
                     <SettingsChild
                       title={t(locale, "idleMinutesLabel")}
                       input={
-                        <input
-                          type="number"
+                        <BufferedNumberInput
                           min={1}
                           max={180}
+                          fallback={10}
                           value={config.idle_dimming.idle_minutes}
-                          onChange={(e) =>
+                          onCommit={(v) =>
                             persist({
                               ...config,
                               idle_dimming: {
                                 ...config.idle_dimming,
-                                idle_minutes: clamp(
-                                  Number(e.target.value) || 10,
-                                  1,
-                                  180
-                                ),
+                                idle_minutes: v,
                               },
                             })
                           }
@@ -662,21 +759,17 @@ export const SettingsPanel: React.FC<Props> = ({
                     <SettingsChild
                       title={t(locale, "idleDimLevelLabel")}
                       input={
-                        <input
-                          type="number"
+                        <BufferedNumberInput
                           min={0}
                           max={100}
+                          fallback={10}
                           value={config.idle_dimming.dim_level}
-                          onChange={(e) =>
+                          onCommit={(v) =>
                             persist({
                               ...config,
                               idle_dimming: {
                                 ...config.idle_dimming,
-                                dim_level: clamp(
-                                  Number(e.target.value) || 0,
-                                  0,
-                                  100
-                                ),
+                                dim_level: v,
                               },
                             })
                           }
@@ -1049,20 +1142,13 @@ export const SettingsPanel: React.FC<Props> = ({
                     title={t(locale, "debounceLabel")}
                     description={t(locale, "debounceDesc")}
                     input={
-                      <input
-                        type="number"
+                      <BufferedNumberInput
                         min={25}
                         max={250}
+                        fallback={60}
                         value={config.debounce_ms}
-                        onChange={(e) =>
-                          persist({
-                            ...config,
-                            debounce_ms: clamp(
-                              Number(e.target.value) || 60,
-                              25,
-                              250
-                            ),
-                          })
+                        onCommit={(v) =>
+                          persist({ ...config, debounce_ms: v })
                         }
                         style={{ width: 78 }}
                       />
@@ -1072,20 +1158,13 @@ export const SettingsPanel: React.FC<Props> = ({
                     title={t(locale, "ddcRetriesLabel")}
                     description={t(locale, "ddcRetriesDesc")}
                     input={
-                      <input
-                        type="number"
+                      <BufferedNumberInput
                         min={1}
                         max={6}
+                        fallback={3}
                         value={config.ddc_retries}
-                        onChange={(e) =>
-                          persist({
-                            ...config,
-                            ddc_retries: clamp(
-                              Number(e.target.value) || 3,
-                              1,
-                              6
-                            ),
-                          })
+                        onCommit={(v) =>
+                          persist({ ...config, ddc_retries: v })
                         }
                         style={{ width: 78 }}
                       />
@@ -1095,20 +1174,13 @@ export const SettingsPanel: React.FC<Props> = ({
                     title={t(locale, "ddcRetryDelayLabel")}
                     description={t(locale, "ddcRetryDelayDesc")}
                     input={
-                      <input
-                        type="number"
+                      <BufferedNumberInput
                         min={15}
                         max={200}
+                        fallback={45}
                         value={config.ddc_retry_delay_ms}
-                        onChange={(e) =>
-                          persist({
-                            ...config,
-                            ddc_retry_delay_ms: clamp(
-                              Number(e.target.value) || 45,
-                              15,
-                              200
-                            ),
-                          })
+                        onCommit={(v) =>
+                          persist({ ...config, ddc_retry_delay_ms: v })
                         }
                         style={{ width: 78 }}
                       />
@@ -1764,6 +1836,16 @@ export const SettingsPanel: React.FC<Props> = ({
                       {t(locale, "addHotkey")}
                     </button>
                   </div>
+                  {hotkeyWarnings.length > 0 && (
+                    <div className="warning-banner" role="alert">
+                      <div>{t(locale, "hotkeyConflictTitle")}</div>
+                      <ul style={{ margin: "6px 0 0 18px", padding: 0 }}>
+                        {hotkeyWarnings.map((msg, i) => (
+                          <li key={i}>{msg}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                   <div className="hotkey-monitors">
                     {config.hotkeys.map((hk, idx) => {
                       const needsValue =
@@ -1918,23 +2000,16 @@ export const SettingsPanel: React.FC<Props> = ({
                   <SettingsOption
                     title={t(locale, "osdDurationLabel")}
                     input={
-                      <input
-                        type="number"
+                      <BufferedNumberInput
                         min={400}
                         max={6000}
                         step={100}
+                        fallback={1800}
                         value={config.osd.duration_ms}
-                        onChange={(e) =>
+                        onCommit={(v) =>
                           persist({
                             ...config,
-                            osd: {
-                              ...config.osd,
-                              duration_ms: clamp(
-                                Number(e.target.value) || 1800,
-                                400,
-                                6000
-                              ),
-                            },
+                            osd: { ...config.osd, duration_ms: v },
                           })
                         }
                         style={{ width: 88 }}

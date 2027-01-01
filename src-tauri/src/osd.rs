@@ -6,7 +6,7 @@
 
 use serde::Serialize;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
@@ -38,6 +38,13 @@ pub struct OsdPayload {
 #[derive(Clone, Default)]
 pub struct OsdController {
     seq: Arc<AtomicU64>,
+    latest_payload: Arc<Mutex<Option<OsdPayload>>>,
+}
+
+impl OsdController {
+    pub fn latest_payload(&self) -> Option<OsdPayload> {
+        self.latest_payload.lock().ok().and_then(|g| g.clone())
+    }
 }
 
 /// Shows or updates the OSD overlay for `items` (or a brief `notice`).
@@ -66,6 +73,10 @@ pub fn show_osd(app: &AppHandle, items: Vec<OsdItem>, notice: Option<String>) {
     let duration = Duration::from_millis(osd_cfg.duration_ms.clamp(400, 6000));
     let position = osd_cfg.position;
     let payload = OsdPayload { items, notice };
+    let payload_store = Arc::clone(&app.state::<AppState>().osd.latest_payload);
+    if let Ok(mut guard) = payload_store.lock() {
+        *guard = Some(payload.clone());
+    }
 
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -79,10 +90,13 @@ pub fn show_osd(app: &AppHandle, items: Vec<OsdItem>, notice: Option<String>) {
         .spawn(move || {
             thread::sleep(duration);
             if seq_ref.load(Ordering::SeqCst) == seq {
+                if let Ok(mut guard) = payload_store.lock() {
+                    *guard = None;
+                }
                 let target = hide_app.clone();
                 let _ = hide_app.run_on_main_thread(move || {
                     if let Some(win) = target.get_webview_window("osd") {
-                        let _ = win.hide();
+                        hide_osd_window(&win);
                     }
                 });
             }
@@ -179,6 +193,23 @@ fn compute_osd_geometry(
     };
 
     (x, y, phys_w, phys_h)
+}
+
+fn hide_osd_window(win: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+
+        if let Ok(raw_hwnd) = win.hwnd() {
+            // SAFETY: Valid HWND owned by our Tauri webview window on the main UI thread.
+            // Call SW_HIDE directly because `show_noactivate_topmost` bypasses tao's cached visibility flag.
+            unsafe {
+                let _ = ShowWindow(HWND(raw_hwnd.0), SW_HIDE);
+            }
+        }
+    }
+    let _ = win.hide();
 }
 
 #[cfg(windows)]

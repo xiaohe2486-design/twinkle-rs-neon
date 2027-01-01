@@ -7,7 +7,8 @@ use twinkle_core::VcpCode;
 use crate::{brightness, build_osd_items, hidden_monitor_ids, i18n, osd, AppState};
 
 /// Unregisters existing shortcuts and registers all active bindings from `AppConfig`.
-pub fn reload_hotkeys(app: &AppHandle, bindings: &[HotkeyBinding]) -> Result<(), String> {
+/// Returns a list of per-binding registration warning messages (empty if all succeeded).
+pub fn reload_hotkeys(app: &AppHandle, bindings: &[HotkeyBinding]) -> Vec<String> {
     let manager = app.global_shortcut();
     let _ = manager.unregister_all();
 
@@ -30,11 +31,7 @@ pub fn reload_hotkeys(app: &AppHandle, bindings: &[HotkeyBinding]) -> Result<(),
         }
     }
 
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors.join("; "))
-    }
+    errors
 }
 
 /// Dispatches a pressed global shortcut against the current `AppConfig::hotkeys`.

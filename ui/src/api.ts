@@ -4,6 +4,7 @@ import type {
   AppConfig,
   DiagnosticsInfo,
   MonitorInfo,
+  OsdPayload,
   SolarPreview,
   SystemThemeInfo,
   VcpCode,
@@ -30,6 +31,8 @@ export const api = {
   getSolarPreview: (latitude: number, longitude: number) =>
     invoke<SolarPreview | null>("get_solar_preview", { latitude, longitude }),
   testOsd: () => invoke<void>("test_osd"),
+  getOsdPayload: () => invoke<OsdPayload | null>("get_osd_payload"),
+  getHotkeyWarnings: () => invoke<string[]>("get_hotkey_warnings"),
   getDiagnostics: () => invoke<DiagnosticsInfo>("get_diagnostics"),
   listRunningApps: () => invoke<string[]>("list_running_apps"),
   readLogTail: (maxLines?: number) =>
@@ -50,6 +53,8 @@ export const api = {
     listen<AppConfig>("config-updated", (e) => cb(e.payload)),
   onSystemThemeUpdated: (cb: (theme: SystemThemeInfo) => void): Promise<UnlistenFn> =>
     listen<SystemThemeInfo>("system-theme-updated", (e) => cb(e.payload)),
+  onHotkeyWarningsUpdated: (cb: (warnings: string[]) => void): Promise<UnlistenFn> =>
+    listen<string[]>("hotkey-warnings-updated", (e) => cb(e.payload)),
   onFlyoutShown: (cb: () => void): Promise<UnlistenFn> =>
     listen<void>("flyout-shown", () => cb()),
   onTaskbarPosition: (
