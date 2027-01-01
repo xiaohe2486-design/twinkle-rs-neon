@@ -1,3 +1,18 @@
+---
+title: Architecture Decision Records (ADRs)
+type: adr
+summary: 记录 ADR-001~006 核心技术选型与已否决方案，避免重复权衡
+code_paths:
+  - Cargo.toml
+  - src-tauri/Cargo.toml
+  - crates/
+tags: [adr, decisions, architecture]
+status: active
+updated: 2027-01-02
+---
+
+> 关联：[[00_INDEX]] | [[01-ARCHITECTURE]] | [[03-PITFALLS]]
+
 # Architecture Decision Records (ADRs)
 
 Concise records of accepted and rejected technical choices so future sessions do not re-litigate settled trade-offs.

@@ -1,4 +1,28 @@
+---
+title: Changelog
+type: workflow
+summary: 从基线到 v0.2.0 及本地 Win11 修复的变更与验证记录
+code_paths:
+  - crates/
+  - src-tauri/
+  - ui/
+tags: [changelog, releases, verification]
+status: active
+updated: 2027-01-02
+---
+
+> 关联：[[00_INDEX]] | [[00-ROADMAP]] | [[03-PITFALLS]]
+
 # Changelog
+
+## Unreleased (Local Windows 11 Verification & Fixes) — 2027-01-02 (`72ea08e`)
+- Fixed P0/P1/P2 bugs found during physical Windows 11 testing (see [[03-PITFALLS]] B12–B18):
+  - OSD stuck visible (`ShowWindow(SW_HIDE)`) and first-show blank race (`latest_payload` + `get_osd_payload`).
+  - Double startup display scan (`last_display_state` sentinel in `events.rs`).
+  - Debug build autostart registry hijack (`!cfg!(debug_assertions)` guard), standalone CLI `Chrome_WidgetWin_0 Error = 1412` on exit, and unknown CLI flags launching full GUI.
+  - Conditional global hotkey reload (`safe_mode`/`hotkeys` diff) with conflict warnings (`get_hotkey_warnings` / `hotkey-warnings-updated` + Settings `.warning-banner`).
+  - UI/UX fixes: slider focus ring, `Debug` label clipping & Win11 bottom pinning, light-mode OSD styling, buffered numeric inputs (`BufferedNumberInput`) + timer cleanup, and Custom VCP initial hardware value read.
+- **Verified**: UI `tsc` + `vite build` pass; `twinkle-config`/`twinkle-core` tests **56/56**; workspace Clippy **0 warnings**; `cargo build -p twinkle-rs` + live Windows 11 regression pass.
 
 ## `v0.2.0` (1:1 Official UI Replica & Code Signing) — 2026-12-31
 - Added `UiStyle` (`win10` default, `win11`, `system`), `use_acrylic` (`true` default), and `PanelVcpFeatures` (all `false` default) to `crates/twinkle-config/src/lib.rs` with backward-compatible legacy JSON deserialization and unit tests.

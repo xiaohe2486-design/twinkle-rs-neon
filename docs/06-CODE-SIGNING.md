@@ -1,3 +1,19 @@
+---
+title: Windows Code Signing & SmartScreen Remediation Guide
+type: workflow
+summary: SignPath OSS、Azure Artifact Signing 与 PFX 签名及 CI 配置
+code_paths:
+  - scripts/sign-windows.ps1
+  - .github/workflows/build.yml
+  - .github/workflows/publish-release.yml
+  - src-tauri/app.manifest
+tags: [signing, ci, release, smartscreen]
+status: active
+updated: 2027-01-02
+---
+
+> 关联：[[00_INDEX]] | [[00-ROADMAP]]
+
 # Windows Code Signing & SmartScreen Remediation Guide
 
 When distributing `twinkle-rs.exe` and `Twinkle RS_*_x64-setup.exe` publicly, Windows shows **"Open File - Security Warning (Unknown Publisher)"** or **Microsoft Defender SmartScreen** until binaries are Authenticode-signed with a publicly trusted CA certificate and build reputation.

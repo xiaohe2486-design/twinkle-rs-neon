@@ -1,3 +1,18 @@
+---
+title: Twinkle RS Roadmap & Feature Parity Matrix
+type: workflow
+summary: Route C Tier 2 里程碑完成清单与 Twinkle Tray 功能对齐矩阵
+code_paths:
+  - crates/
+  - src-tauri/
+  - ui/
+tags: [roadmap, parity, milestone]
+status: active
+updated: 2027-01-02
+---
+
+> 关联：[[00_INDEX]] | [[01-ARCHITECTURE]] | [[04-CHANGELOG]]
+
 # Twinkle RS Roadmap & Feature Parity Matrix
 
 Target: **Route C · Tier 2** (~98% functional & UX parity with MIT-licensed `xanderfrangos/twinkle-tray` v1.17.x on Rust + Tauri v2, Windows 11 x64 MSVC).

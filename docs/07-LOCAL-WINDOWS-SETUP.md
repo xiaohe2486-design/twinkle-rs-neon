@@ -1,3 +1,17 @@
+---
+title: Local Windows 11 Minimal-Disk & Fast-Build Setup (Option A)
+type: workflow
+summary: 本地 Win11 最小化 MSVC 环境、rust-lld 提速与分层验证流程
+code_paths:
+  - scripts/setup-local-dev.ps1
+  - scripts/minimum.vsconfig
+tags: [setup, windows, msvc, cargo]
+status: active
+updated: 2027-01-02
+---
+
+> 关联：[[00_INDEX]] | [[LOCAL-HANDOVER]] | [[03-PITFALLS]]
+
 # Local Windows 11 Minimal-Disk & Fast-Build Setup (Option A)
 
 This guide sets up a **minimal-disk, fast-rebuild, AI-agent-friendly** native Windows 11 build environment for `twinkle-rs-neon` using **official MSVC Build Tools** (never MinGW — see `docs/03-PITFALLS.md`).

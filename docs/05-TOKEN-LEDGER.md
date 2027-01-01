@@ -1,10 +1,18 @@
 ---
+title: Token 消耗台账（Token Ledger）
+type: ledger
+summary: 路线 C 档位 2 分阶段 Token 估算消耗与 15M 预算占比台账
+code_paths:
+  - docs/
 tags:
   - twinkle-rs
   - tokens
   - telemetry
-updated: 2026-12-31
+status: active
+updated: 2027-01-02
 ---
+
+> 关联：[[00_INDEX]] | [[04-CHANGELOG]]
 
 # Token 消耗台账（Token Ledger）
 

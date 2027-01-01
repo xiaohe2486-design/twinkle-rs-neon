@@ -1,6 +1,22 @@
+---
+title: Architecture & Contracts
+type: architecture
+summary: Crate 边界、线程模型、Tauri IPC 命令与事件契约总览
+code_paths:
+  - crates/twinkle-core/src/
+  - crates/twinkle-config/src/
+  - src-tauri/src/
+  - ui/src/
+tags: [architecture, ipc, threads, contracts]
+status: active
+updated: 2027-01-02
+---
+
+> 关联：[[00_INDEX]] | [[02-DECISIONS]] | [[03-PITFALLS]]
+
 # Architecture & Contracts
 
-> Contract-first overview of crates, threads, IPC commands, and events. See [02-DECISIONS.md](02-DECISIONS.md) for rationale and [03-PITFALLS.md](03-PITFALLS.md) for known Win32 traps.
+> Contract-first overview of crates, threads, IPC commands, and events. See [02-DECISIONS.md](02-DECISIONS.md) / [[02-DECISIONS]] for rationale and [03-PITFALLS.md](03-PITFALLS.md) / [[03-PITFALLS]] for known Win32 traps.
 
 ## Crate Boundaries
 
@@ -37,11 +53,14 @@ src-tauri/ (twinkle-rs)        ── single-instance, tray, windows, vibrancy, 
 | `save_config` | `config: AppConfig` | `Result<AppConfig, String>` | Syncs autostart, debounce, SDR/Gamma flags, dynamic wheel hook, hotkeys; emits `config-updated` |
 | `set_flyout_height` | `height: number` | `Result<(), String>` | Clamped `140..=680` logical px, repositions flyout |
 | `open_settings_window` | — | `Result<(), String>` | Focuses or creates `settings` window (`async` in M3) |
+| `get_osd_payload` | — | `Option<OsdPayload>` | Returns latest active OSD payload to avoid first-show mount race |
+| `get_hotkey_warnings` | — | `Vec<String>` | Returns global hotkey registration warnings from startup or latest hotkey save |
 
 ## Tauri Event Contract
 - `monitors-updated` -> payload: `MonitorInfo[]` (emitted on scan, set, hotkey, wheel, schedule, idle).
 - `config-updated` -> payload: `AppConfig` (emitted on `save_config` and `ToggleLinkAll` hotkey).
 - `osd-update` -> payload: `OsdPayload` (emitted exclusively to `"osd"` window).
+- `hotkey-warnings-updated` -> payload: `string[]` (emitted by `save_config` when `safe_mode` or `hotkeys` change and trigger reload).
 
 ## Logging & Diagnostic Files
 - Config: `%APPDATA%\twinkle-rs\config.json` (Unix fallback: `$XDG_CONFIG_HOME` / `$HOME/.config`).

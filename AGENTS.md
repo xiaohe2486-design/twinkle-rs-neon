@@ -40,7 +40,9 @@ npx --yes @tauri-apps/cli@2 build --runner cargo-xwin --target x86_64-pc-windows
 - `.github/workflows/` — `build.yml` (native `windows-2022` CI + inline/SignPath signing), `publish-release.yml`.
 
 ## Progressive-Disclosure Docs (Read ONLY What Your Task Needs)
-**Start local sessions with [`docs/handover/LOCAL-HANDOVER.md`](docs/handover/LOCAL-HANDOVER.md)**, then read only the single doc matching your task to save tokens:
+**Entry points**: [docs/00_INDEX.md](docs/00_INDEX.md) (Obsidian vault routing index) and [`docs/handover/LOCAL-HANDOVER.md`](docs/handover/LOCAL-HANDOVER.md) (current local status).
+- **Progressive reading**: Check `docs/00_INDEX.md` first, inspect candidate docs' YAML Frontmatter (`summary` / `code_paths`) before reading bodies, and skip `status: archived` cards (`M0`–`M4`) unless tracing history.
+- **Keep in sync**: Update the matching doc body, Frontmatter (`summary`, `updated`), `00_INDEX.md`, or `03-PITFALLS.md` only when architecture, contracts, CLI/config schema, or pitfalls change.
 - [docs/07-LOCAL-WINDOWS-SETUP.md](docs/07-LOCAL-WINDOWS-SETUP.md) — Minimal MSVC + Rust + `rust-lld` + Dev Drive + AI disk hygiene (Option A).
 - [docs/06-CODE-SIGNING.md](docs/06-CODE-SIGNING.md) — Azure Artifact Signing, PFX & SignPath Foundation OSS setup.
 - [docs/03-PITFALLS.md](docs/03-PITFALLS.md) — Historical Windows 11 bugs & audited edge cases.
