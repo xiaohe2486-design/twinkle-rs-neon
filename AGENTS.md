@@ -10,17 +10,20 @@
 5. **Minimal dependencies** — do NOT add `ddc-winapi`, `ddc-hi`, `clap`, or heavy logging crates. Prefer `windows` crate + small pure-Rust modules.
 
 ## Exact Commands
-```bash
-# Icons & UI
+```powershell
+# Icons & UI (Windows or Linux)
 node scripts/generate-icons.mjs
 npm --prefix ui ci && npx --prefix ui tsc -p ui/tsconfig.json --noEmit && npm --prefix ui run build
 
-# Linux host checks & unit tests (twinkle-config, twinkle-core)
+# Native Windows 11 local workflow (fast tiered loop; setup via scripts/setup-local-dev.ps1)
 cargo clippy -p twinkle-config -p twinkle-core --all-targets -- -D warnings
 cargo test -p twinkle-config -p twinkle-core
-
-# Cloud Windows MSVC checks & cross-build
-# One-time host prereqs: lld llvm nsis libayatana-appindicator3-dev; cargo xwin cache windows-msvc-sysroot
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build -p twinkle-rs                         # Fast dev binary (uses user ~/.cargo/config.toml)
+npx --yes @tauri-apps/cli@2 build --bundles nsis  # Release + NSIS (milestone/release gate only)
+```
+```bash
+# Cloud Linux cross-build to Windows MSVC (one-time prereqs: lld llvm nsis libayatana-appindicator3-dev)
 export XWIN_CROSS_COMPILER=clang
 export XWIN_CACHE_DIR=/home/antigravity/.cache/xwin-sysroot
 cargo xwin clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
@@ -29,25 +32,23 @@ npx --yes @tauri-apps/cli@2 build --runner cargo-xwin --target x86_64-pc-windows
 ```
 
 ## Workspace Map
-- `crates/twinkle-core/` — Hardware layer: `ddc.rs` (Dxva2 RAII), `capabilities.rs` (MCCS parser), `wmi_brightness.rs` (WMI laptop panels), `queue.rs` (debounced writer), `events.rs` (Win32 events/wheel), `examples/probe.rs` (CLI probe).
-- `crates/twinkle-config/` — Persistence & automation: `store.rs` (atomic JSON), `scheduler.rs` (minute rules), `autostart.rs` (HKCU Run), `logging.rs` (`tracing` file subscriber + rotation).
-- `src-tauri/` — Tauri v2 desktop shell: `lib.rs`, `tray.rs`, `commands.rs`, `hotkeys.rs`, `tauri.conf.json`, `capabilities/default.json`.
-- `ui/` — React 18 + TS + Vite 6 frontend (`FlyoutPanel.tsx`, `MonitorSlider.tsx`, `SettingsPanel.tsx`, `styles.css`).
-- `scripts/generate-icons.mjs` — Zero-dep PNG/ICO generator.
-- `.github/workflows/build.yml` — Native `windows-2022` CI + NSIS packaging.
+- `crates/twinkle-core/` — Hardware layer: `ddc.rs` (Dxva2 RAII), `capabilities.rs` (MCCS), `display_config.rs` (CCD/EDID/HDR SDR), `wmi_brightness.rs`, `gamma.rs`, `queue.rs`, `events.rs`, `examples/probe.rs`.
+- `crates/twinkle-config/` — Persistence & automation: `lib.rs` (`AppConfig`, `UiStyle`), `store.rs` (atomic JSON + Portable Mode), `remap.rs`, `solar.rs`, `scheduler.rs`, `app_profiles.rs`, `cli.rs`, `autostart.rs`, `logging.rs`.
+- `src-tauri/` — Tauri v2 desktop shell: `lib.rs`, `tray.rs`, `tray_icons.rs`, `theme.rs`, `brightness.rs`, `commands.rs`, `hotkeys.rs`, `osd.rs`, `cli.rs`, `i18n.rs`, `app.manifest`, `tauri.conf.json`, `capabilities/default.json`.
+- `ui/` — React 18 + TS + Vite 6 frontend (`App.tsx`, `FlyoutPanel.tsx`, `MonitorSlider.tsx`, `SettingsPanel.tsx`, `Titlebar.tsx`, `OsdOverlay.tsx`, `styles.css`).
+- `scripts/` — `generate-icons.mjs`, `minimum.vsconfig`, `setup-local-dev.ps1`, `sign-windows.ps1`.
+- `.github/workflows/` — `build.yml` (native `windows-2022` CI + inline/SignPath signing), `publish-release.yml`.
 
-## Progressive-Disclosure Docs (Obsidian Vault)
-**Read only the doc relevant to your current task** to conserve context tokens:
-- [docs/00-ROADMAP.md](docs/00-ROADMAP.md) — Milestones M0–M4 & Twinkle Tray feature parity matrix.
+## Progressive-Disclosure Docs (Read ONLY What Your Task Needs)
+**Start local sessions with [`docs/handover/LOCAL-HANDOVER.md`](docs/handover/LOCAL-HANDOVER.md)**, then read only the single doc matching your task to save tokens:
+- [docs/07-LOCAL-WINDOWS-SETUP.md](docs/07-LOCAL-WINDOWS-SETUP.md) — Minimal MSVC + Rust + `rust-lld` + Dev Drive + AI disk hygiene (Option A).
+- [docs/06-CODE-SIGNING.md](docs/06-CODE-SIGNING.md) — Azure Artifact Signing, PFX & SignPath Foundation OSS setup.
+- [docs/03-PITFALLS.md](docs/03-PITFALLS.md) — Historical Windows 11 bugs & audited edge cases.
 - [docs/01-ARCHITECTURE.md](docs/01-ARCHITECTURE.md) — Crate boundaries, thread model, IPC & event contracts.
-- [docs/02-DECISIONS.md](docs/02-DECISIONS.md) — ADRs (accepted & rejected crates/APIs).
-- [docs/03-PITFALLS.md](docs/03-PITFALLS.md) — Historical bugs & audited Windows 11 edge cases.
-- [docs/04-CHANGELOG.md](docs/04-CHANGELOG.md) — Version/milestone verification ledger.
-- [docs/05-TOKEN-LEDGER.md](docs/05-TOKEN-LEDGER.md) — Per-milestone token usage ledger (estimated vs actual).
-- `docs/handover/M*.md` — Per-milestone handover cards (latest first).
+- [docs/00-ROADMAP.md](docs/00-ROADMAP.md) / [docs/02-DECISIONS.md](docs/02-DECISIONS.md) / [docs/04-CHANGELOG.md](docs/04-CHANGELOG.md) — Roadmap, ADRs, and full changelog (do not bulk-read).
 
-## Working Rules
-- Verify before claiming done: run UI `tsc`/`build`, Linux tests, and Windows MSVC `clippy` + release build.
-- Update `docs/00-ROADMAP.md`, `docs/04-CHANGELOG.md`, `docs/05-TOKEN-LEDGER.md`, and add `docs/handover/M{n}.md` at milestone completion.
-- Commit logical changes cleanly and tag milestone completions (`v0.2.0-m{n}`).
-- Keep `AGENTS.md` under 120 lines; push deep details into `docs/`.
+## Working Rules (Token & Disk Efficiency)
+- **Token hygiene**: Do not read all `docs/` or `M0`–`M4` handover cards upfront; use `rg`/targeted file reads and follow the progressive-disclosure links above.
+- **Tiered verification**: Iterate on `ui` (`tsc`/`build`) and `-p twinkle-config -p twinkle-core` before linking `src-tauri`; reserve `--release` (`lto = true`) for final verification.
+- **Disk hygiene**: Keep one persistent `target/` directory; keep local speed overrides in user-level `%USERPROFILE%\.cargo\config.toml` (never weaken `[profile.release]` in `Cargo.toml`).
+- Commit logical changes cleanly; keep `AGENTS.md` under 120 lines and push deep details into `docs/`.
